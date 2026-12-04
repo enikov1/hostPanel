@@ -254,8 +254,21 @@ function openEdit(idx: number): void {
   loadSites();
 }
 
+/** Индекс уже добавленной задачи с такой же командой (-1 — нет). */
+function templateIndex(t: CronTemplate): number {
+  const cmd = (t.command || '').trim();
+  return jobs.value.findIndex((j) => (j.command || '').trim() === cmd);
+}
+
 /* задача из шаблона — та же модалка, предзаполненная */
 function useTemplate(t: CronTemplate): void {
+  const idx = templateIndex(t);
+  if (idx >= 0) {
+    // не создаём дубль: открываем существующую задачу на редактирование
+    openEdit(idx);
+    toast('Такая задача уже есть в расписании — открыта для изменения', 'warn');
+    return;
+  }
   draft = null;
   editIdx.value = -1;
   fExpr.value = t.expr;
@@ -296,6 +309,12 @@ async function saveEdit(): Promise<void> {
     return;
   }
   if (!cmd) { toast('Укажите команду — что именно запускать', 'warn'); return; }
+  if (editIdx.value < 0 &&
+      jobs.value.some((j) => (j.command || '').trim() === cmd)) {
+    toast('Задача с такой командой уже есть в расписании — ' +
+          'измените существующую вместо добавления дубля', 'warn');
+    return;
+  }
   const prev = jobs.value.map((x) => ({ ...x }));
   // редактирование отключённой задачи не должно её включать
   const enabled = editIdx.value >= 0
@@ -460,7 +479,11 @@ const tmplOpen = ref(false);
               <span class="pill info">{{ cronHuman(t.expr) }}</span>
             </div>
             <div class="mono faint" style="font-size:11px;word-break:break-all;margin-bottom:10px">{{ t.command }}</div>
-            <button class="btn sm primary" @click="useTemplate(t)">
+            <template v-if="templateIndex(t) >= 0">
+              <button class="btn sm" @click="useTemplate(t)">
+                <UiIcon name="check" :size="13" />Уже добавлена — открыть</button>
+            </template>
+            <button v-else class="btn sm primary" @click="useTemplate(t)">
               <UiIcon name="plus" :size="13" />Добавить</button>
           </div>
         </div>
