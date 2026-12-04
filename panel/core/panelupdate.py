@@ -11,8 +11,10 @@
 REST API-состояние (/opt/hostpanel/state.json) не входит в panel/ и
 не затрагивается.
 """
+import ipaddress
 import os
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
@@ -25,6 +27,10 @@ from ..context import CTX
 
 REPO = "enikov1/hostPanel"
 RAW_VERSION = "https://raw.githubusercontent.com/%s/main/VERSION" % REPO
+# API отдаёт актуальное содержимое почти сразу; raw-домен CDN кеширует
+# VERSION до ~5 минут, из-за чего свежий релиз «не виден»
+API_VERSION = ("https://api.github.com/repos/%s/contents/VERSION"
+               "?ref=main" % REPO)
 ARCHIVE_URL = "https://github.com/%s/archive/refs/heads/main.tar.gz" % REPO
 
 # фоновая задача обновления (одна одновременно)
@@ -60,16 +66,66 @@ def version_newer(a, b):
     return ta > tb
 
 
+def _open_url(url, allowed_host, headers, timeout=8):
+    """https + точный хост + проверка IP: без редиректов и SSRF.
+
+    Адреса обновления фиксированы, но проверяем и разрешённый IP — чтобы
+    подмена DNS не увела запрос на localhost/во внутреннюю сеть.
+    """
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != allowed_host:
+        raise RuntimeError("недопустимый адрес обновления")
+    infos = socket.getaddrinfo(parts.hostname, 443,
+                               proto=socket.IPPROTO_TCP)
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or
+                ip.is_reserved or ip.is_multicast):
+            raise RuntimeError("хост обновления резолвится в "
+                               "недопустимый адрес")
+    # без HTTPRedirectHandler: редирект считаем ошибкой
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    hdrs = {"User-Agent": "HostPanel/" + config.VERSION}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, headers=hdrs)
+    return opener.open(req, timeout=timeout)
+
+
+def _fetch_api_version(timeout=8):
+    """VERSION через Contents API (без CDN-задержки raw-домена)."""
+    import base64
+    import json
+    with _open_url(API_VERSION, "api.github.com", {
+            "Accept": "application/vnd.github.raw",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache"}, timeout) as r:
+        data = r.read().decode("utf-8", "replace")
+    if data.lstrip().startswith("{"):
+        # прокси мог проигнорировать Accept: raw — разбираем base64 JSON
+        obj = json.loads(data)
+        data = base64.b64decode(obj.get("content") or "").decode(
+            "utf-8", "replace")
+    return data.strip()
+
+
 def fetch_latest_version(timeout=8):
-    # cache-buster + no-cache: raw.githubusercontent.com кеширует VERSION
-    # на несколько минут, из-за чего новая версия «не видна» сразу после
-    # релиза даже при нажатии «Проверить»
+    """Сначала API GitHub (актуально сразу), затем raw с cache-buster.
+
+    raw.githubusercontent.com кеширует VERSION на несколько минут, поэтому
+    после релиза панель показывала «актуальна» ещё долго после публикации.
+    """
+    try:
+        v = _fetch_api_version(timeout)
+        if v:
+            return v
+    except Exception:  # noqa: BLE001 — rate limit/сеть/прокси
+        pass
     url = RAW_VERSION + "?t=%d" % int(time.time())
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "HostPanel/" + config.VERSION,
-        "Cache-Control": "no-cache",
-        "Pragma": "no-cache"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open_url(url, "raw.githubusercontent.com", {
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache"}, timeout) as r:
         return r.read().decode("utf-8").strip()
 
 
