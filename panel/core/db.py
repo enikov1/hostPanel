@@ -23,6 +23,45 @@ PG_SYSTEM_DBS = ("postgres", "template0", "template1")
 MYSQL_SYSTEM_DBS = ("mysql", "information_schema", "performance_schema",
                     "sys")
 
+# Кодировки/коллации для MySQL. Значение SQL — СТАТИЧЕСКОЕ: выбранный
+# пресет только выбирает готовую команду, никакой внешний текст в SQL не
+# попадает (имя базы передаётся mysql через -D как аргумент, не в запросе).
+MYSQL_CHARSETS = (
+    {"id": "utf8mb4_unicode_ci", "label": "utf8mb4 · Unicode (рекомендуется)",
+     "charset": "utf8mb4", "collation": "utf8mb4_unicode_ci",
+     "sql": "ALTER DATABASE CHARACTER SET utf8mb4 "
+            "COLLATE utf8mb4_unicode_ci;"},
+    {"id": "utf8mb4_general_ci", "label": "utf8mb4 · General",
+     "charset": "utf8mb4", "collation": "utf8mb4_general_ci",
+     "sql": "ALTER DATABASE CHARACTER SET utf8mb4 "
+            "COLLATE utf8mb4_general_ci;"},
+    {"id": "utf8mb4_bin", "label": "utf8mb4 · Binary (регистр важен)",
+     "charset": "utf8mb4", "collation": "utf8mb4_bin",
+     "sql": "ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;"},
+    {"id": "utf8_general_ci", "label": "utf8 (старый) · General",
+     "charset": "utf8", "collation": "utf8_general_ci",
+     "sql": "ALTER DATABASE CHARACTER SET utf8 COLLATE utf8_general_ci;"},
+    {"id": "cp1251_general_ci", "label": "cp1251 · Windows-кириллица",
+     "charset": "cp1251", "collation": "cp1251_general_ci",
+     "sql": "ALTER DATABASE CHARACTER SET cp1251 "
+            "COLLATE cp1251_general_ci;"},
+    {"id": "latin1_swedish_ci", "label": "latin1 · Western",
+     "charset": "latin1", "collation": "latin1_swedish_ci",
+     "sql": "ALTER DATABASE CHARACTER SET latin1 "
+            "COLLATE latin1_swedish_ci;"},
+)
+MYSQL_CHARSET_BY_ID = {c["id"]: c for c in MYSQL_CHARSETS}
+
+
+def charsets(engine="mysql"):
+    if (engine or "mysql") == "mysql":
+        return [{"id": c["id"], "label": c["label"],
+                 "charset": c["charset"], "collation": c["collation"]}
+                for c in MYSQL_CHARSETS]
+    # PostgreSQL: смена кодировки существующей базы не поддерживается
+    return [{"id": "utf8", "label": "UTF8 (PostgreSQL)",
+             "charset": "UTF8", "collation": ""}]
+
 
 def engines():
     """Список СУБД с признаком «установлена» — для выбора при создании."""
@@ -85,7 +124,8 @@ def list_dbs(engine="mysql"):
         # information_schema.tables и база «пропадала» из списка)
         code, stdout, _ = run(
             ["mysql", "-N", "-B", "-e",
-             "SELECT schema_name FROM information_schema.schemata "
+             "SELECT schema_name, default_character_set_name, "
+             "default_collation_name FROM information_schema.schemata "
              "WHERE schema_name NOT IN %s ORDER BY schema_name;"
              % (repr(MYSQL_SYSTEM_DBS),)], as_root=True)
         sizes = {}
@@ -101,13 +141,16 @@ def list_dbs(engine="mysql"):
                 if len(parts) == 3:
                     sizes[parts[0]] = (int(parts[1] or 0) * 1024,
                                        int(parts[2] or 0))
-        for name in stdout.splitlines():
-            name = name.strip()
+        for line in stdout.splitlines():
+            p = line.split("\t")
+            name = (p[0] or "").strip() if p else ""
             if not name:
                 continue
             size, tables = sizes.get(name, (0, 0))
             out.append({"name": name, "size_bytes": size, "tables": tables,
-                        "user": "", "id": 0, "engine": "mysql"})
+                        "user": "", "id": 0, "engine": "mysql",
+                        "charset": p[1] if len(p) > 1 else "",
+                        "collation": p[2] if len(p) > 2 else ""})
         return out
     # PostgreSQL: имя, владелец, размер одним запросом (вывод: a|b|c)
     code, stdout, err = _pg_psql(
@@ -142,7 +185,7 @@ def list_dbs(engine="mysql"):
 
 
 # ------------------------------------------------------------- создание ---
-def create(name, user, password, engine="mysql"):
+def create(name, user, password, engine="mysql", charset=""):
     engine = engine or "mysql"
     if CTX.demo:
         CTX.store.data.setdefault("dbs", []).append(
@@ -169,6 +212,16 @@ def create(name, user, password, engine="mysql"):
                            as_root=True)
         ok = code == 0
         if ok:
+            # выбранная в мастере кодировка применяется статической
+            # командой через -D (внешний текст в SQL не попадает)
+            c = MYSQL_CHARSET_BY_ID.get(charset or "")
+            if c and c["id"] != "utf8mb4_unicode_ci":
+                cc, _o, ce = _mysql_query(name, c["sql"], timeout=60)
+                if cc != 0:
+                    CTX.store.notify(
+                        "База %s создана, но кодировку %s применить не "
+                        "удалось: %s" % (name, c["charset"],
+                                         (ce or "")[:150]), "warn")
             CTX.store.notify("Создана база данных %s" % name)
         return ok, ("" if ok else err)
     # PostgreSQL: роль и база создаются раздельно (без IF NOT EXISTS)
@@ -230,6 +283,297 @@ def delete(name, engine="mysql"):
     if code != 0:
         return False, (err or "не удалось удалить базу").strip()
     return True, ""
+
+
+# ------------------------------------------------- информация и сервис ---
+# Все запросы ниже — статические. Имя базы передаётся клиенту через
+# -D/-d (аргумент процесса, не часть SQL), поэтому внешний ввод не может
+# попасть в текст запроса.
+MYSQL_INFO_SQL = (
+    "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME "
+    "FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=DATABASE();")
+MYSQL_SIZE_SQL = (
+    "SELECT COUNT(*), IFNULL(ROUND(SUM(DATA_LENGTH+INDEX_LENGTH)),0) "
+    "FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE();")
+MYSQL_TABLES_SQL = (
+    "SELECT TABLE_NAME, IFNULL(ENGINE,''), IFNULL(TABLE_ROWS,0), "
+    "IFNULL(ROUND(DATA_LENGTH+INDEX_LENGTH),0), "
+    "IFNULL(TABLE_COLLATION,'') FROM information_schema.TABLES "
+    "WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME;")
+# Процедуры с курсором: имя таблицы берётся из information_schema и
+# экранируется средствами MySQL (REPLACE обратных кавычек). Внешний ввод
+# в SQL не попадает: скрипты — константы, база передаётся через -D.
+MYSQL_CLEAR_SQL = """DROP PROCEDURE IF EXISTS hp_panel_clear_v1$$
+CREATE PROCEDURE hp_panel_clear_v1()
+BEGIN
+  DECLARE done INT DEFAULT 0;
+  DECLARE tname VARCHAR(255);
+  DECLARE ttype VARCHAR(64);
+  DECLARE cur CURSOR FOR
+    SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE();
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  SET FOREIGN_KEY_CHECKS = 0;
+  OPEN cur;
+  read_loop: LOOP
+    FETCH cur INTO tname, ttype;
+    IF done = 1 THEN LEAVE read_loop; END IF;
+    SET @hp_s = IF(ttype = 'VIEW',
+      CONCAT('DROP VIEW IF EXISTS `', REPLACE(tname, '`', '``'), '`'),
+      CONCAT('DROP TABLE IF EXISTS `', REPLACE(tname, '`', '``'), '`'));
+    PREPARE hp_st FROM @hp_s;
+    EXECUTE hp_st;
+    DEALLOCATE PREPARE hp_st;
+  END LOOP;
+  CLOSE cur;
+  SET FOREIGN_KEY_CHECKS = 1;
+END$$
+CALL hp_panel_clear_v1()$$
+DROP PROCEDURE IF EXISTS hp_panel_clear_v1$$
+"""
+MYSQL_MAINT_DEF = """DROP PROCEDURE IF EXISTS hp_panel_maint_v1$$
+CREATE PROCEDURE hp_panel_maint_v1(IN p_verb VARCHAR(16))
+BEGIN
+  DECLARE done INT DEFAULT 0;
+  DECLARE tname VARCHAR(255);
+  DECLARE cur CURSOR FOR
+    SELECT TABLE_NAME FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE';
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  OPEN cur;
+  read_loop: LOOP
+    FETCH cur INTO tname;
+    IF done = 1 THEN LEAVE read_loop; END IF;
+    SET @hp_s = CONCAT(p_verb, ' TABLE `',
+                       REPLACE(tname, '`', '``'), '`');
+    PREPARE hp_st FROM @hp_s;
+    EXECUTE hp_st;
+    DEALLOCATE PREPARE hp_st;
+  END LOOP;
+  CLOSE cur;
+END$$
+"""
+MYSQL_MAINT_DROP = "DROP PROCEDURE IF EXISTS hp_panel_maint_v1$$\n"
+# CALL-запросы — константы для каждой разрешённой операции
+MYSQL_MAINT_ACTION = {
+    "optimize": "OPTIMIZE",
+    "analyze": "ANALYZE",
+    "check": "CHECK",
+    "repair": "REPAIR",
+}
+MYSQL_MAINT_SCRIPT = {
+    "optimize": MYSQL_MAINT_DEF +
+                "CALL hp_panel_maint_v1('OPTIMIZE')$$\n" + MYSQL_MAINT_DROP,
+    "analyze": MYSQL_MAINT_DEF +
+               "CALL hp_panel_maint_v1('ANALYZE')$$\n" + MYSQL_MAINT_DROP,
+    "check": MYSQL_MAINT_DEF +
+             "CALL hp_panel_maint_v1('CHECK')$$\n" + MYSQL_MAINT_DROP,
+    "repair": MYSQL_MAINT_DEF +
+              "CALL hp_panel_maint_v1('REPAIR')$$\n" + MYSQL_MAINT_DROP,
+}
+PG_INFO_SQL = (
+    "SELECT pg_encoding_to_char(encoding), datcollate FROM pg_database "
+    "WHERE datname=current_database();")
+PG_TABLES_SQL = (
+    "SELECT n.nspname || '.' || c.relname, "
+    "pg_total_relation_size(c.oid), "
+    "GREATEST(c.reltuples::bigint,0), '' "
+    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+    "WHERE n.nspname='public' AND c.relkind IN ('r','p') ORDER BY 1;")
+PG_CLEAR_SQL = (
+    "DO $$ DECLARE r RECORD; BEGIN "
+    "FOR r IN SELECT tablename FROM pg_tables WHERE schemaname='public' "
+    "LOOP EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', "
+    "r.tablename); END LOOP; END $$;")
+
+
+def _mysql_query(db_name, sql, timeout=60):
+    return run(["mysql", "-D", db_name, "-N", "-B", "-e", sql],
+               as_root=True, timeout=timeout)
+
+
+def info(name, engine="mysql"):
+    """Кодировка, размер и число таблиц базы. -> (dict, error)."""
+    engine = engine or "mysql"
+    if not valid_name(name, engine):
+        return None, "некорректное имя базы"
+    if CTX.demo:
+        return {"name": name, "engine": engine, "charset": "utf8mb4",
+                "collation": "utf8mb4_unicode_ci", "tables": 15,
+                "size_bytes": 560 * 1024 * 1024}, ""
+    if not engine_ok(engine):
+        return None, "СУБД не установлена"
+    if engine == "mysql":
+        code, out, err = _mysql_query(name, MYSQL_INFO_SQL, timeout=30)
+        if code != 0:
+            return None, (err or "не удалось прочитать кодировку").strip()
+        parts = (out.strip().splitlines() or [""])[0].split("\t")
+        charset = parts[0] if parts and parts[0] else ""
+        collation = parts[1] if len(parts) > 1 else ""
+        code2, out2, _e = _mysql_query(name, MYSQL_SIZE_SQL, timeout=30)
+        tables, size = 0, 0
+        if code2 == 0 and out2.strip():
+            p2 = out2.strip().split("\t")
+            try:
+                tables = int(p2[0] or 0)
+                size = int(p2[1] or 0)
+            except (ValueError, IndexError):
+                pass
+        return {"name": name, "engine": "mysql", "charset": charset,
+                "collation": collation, "tables": tables,
+                "size_bytes": size}, ""
+    code, out, err = _pg_psql(PG_INFO_SQL, db=name, timeout=30)
+    if code != 0:
+        return None, (err or "не удалось прочитать кодировку").strip()
+    p = (out.strip().split("|") + ["", ""])[:2]
+    code2, out2, _e = _pg_psql(
+        "SELECT COUNT(*), IFNULL(SUM(pg_total_relation_size(c.oid)),0) "
+        "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname='public' AND c.relkind IN ('r','p');",
+        db=name, timeout=30)
+    tables, size = 0, 0
+    if code2 == 0 and out2.strip():
+        p2 = out2.strip().split("|")
+        try:
+            tables = int(p2[0] or 0)
+            size = int(p2[1] or 0)
+        except (ValueError, IndexError):
+            pass
+    return {"name": name, "engine": "pg", "charset": p[0],
+            "collation": p[1], "tables": tables, "size_bytes": size}, ""
+
+
+def tables(name, engine="mysql"):
+    """Список таблиц: имя, движок, строки, размер, коллация."""
+    engine = engine or "mysql"
+    if not valid_name(name, engine) or not engine_ok(engine):
+        return []
+    if CTX.demo:
+        return [{"name": "wp_posts", "engine": "InnoDB", "rows": 1240,
+                 "size_bytes": 82 * 1024 * 1024, "collation": "utf8mb4"},
+                {"name": "wp_options", "engine": "InnoDB", "rows": 980,
+                 "size_bytes": 12 * 1024 * 1024, "collation": "utf8mb4"}]
+    if engine == "mysql":
+        code, out, _e = _mysql_query(name, MYSQL_TABLES_SQL, timeout=60)
+        if code != 0:
+            return []
+        rows = []
+        for line in out.splitlines():
+            p = line.split("\t")
+            if not p or not p[0]:
+                continue
+            try:
+                n = int(p[2] or 0)
+            except (ValueError, IndexError):
+                n = 0
+            try:
+                sz = int(p[3] or 0)
+            except (ValueError, IndexError):
+                sz = 0
+            rows.append({"name": p[0], "engine": p[1] if len(p) > 1 else "",
+                         "rows": n, "size_bytes": sz,
+                         "collation": p[4] if len(p) > 4 else ""})
+        return rows
+    code, out, _e = _pg_psql(PG_TABLES_SQL, db=name, timeout=60)
+    if code != 0:
+        return []
+    rows = []
+    for line in out.splitlines():
+        p = line.strip().split("|")
+        if not p or not p[0]:
+            continue
+        try:
+            sz = int(p[1] or 0)
+        except (ValueError, IndexError):
+            sz = 0
+        try:
+            n = int(p[2] or 0)
+        except (ValueError, IndexError):
+            n = 0
+        rows.append({"name": p[0], "engine": "PostgreSQL", "rows": n,
+                     "size_bytes": sz, "collation": ""})
+    return rows
+
+
+def clear(name, engine="mysql"):
+    """Удаляет ВСЕ таблицы/представления базы, оставляя саму базу."""
+    engine = engine or "mysql"
+    if not valid_name(name, engine):
+        return False, "некорректное имя базы"
+    if engine == "mysql" and name in MYSQL_SYSTEM_DBS:
+        return False, "системную базу очищать нельзя"
+    if engine == "pg" and name in PG_SYSTEM_DBS:
+        return False, "системную базу очищать нельзя"
+    if CTX.demo:
+        return True, "демо: база очищена (таблиц: 0)"
+    if not engine_ok(engine):
+        return False, "СУБД не установлена"
+    before = len(tables(name, engine))
+    if engine == "mysql":
+        # --delimiter нужен для $$ в определении процедуры
+        code, out, err = run(
+            ["mysql", "-D", name, "--delimiter=$$"], as_root=True,
+            timeout=300, input_text=MYSQL_CLEAR_SQL)
+        if code != 0:
+            return False, (err or out or "не удалось очистить базу")[:300]
+    else:
+        code, _o, err = _pg_psql(PG_CLEAR_SQL, db=name, timeout=300)
+        if code != 0:
+            return False, (err or "не удалось очистить базу")[:300]
+    CTX.store.log_action("База %s очищена (таблиц удалено: %d)"
+                         % (name, before))
+    return True, "база %s очищена (удалено таблиц: %d)" % (name, before)
+
+
+def maintenance(name, action, engine="mysql"):
+    """Оптимизация/анализ/проверка/починка таблиц базы."""
+    engine = engine or "mysql"
+    action = (action or "").lower()
+    if not valid_name(name, engine):
+        return False, "некорректное имя базы"
+    if CTX.demo:
+        return True, "демо: %s выполнено" % action
+    if not engine_ok(engine):
+        return False, "СУБД не установлена"
+    if engine == "mysql":
+        script = MYSQL_MAINT_SCRIPT.get(action)
+        if not script:
+            return False, "неизвестная операция"
+        code, out, err = run(
+            ["mysql", "-D", name, "--delimiter=$$"], as_root=True,
+            timeout=600, input_text=script)
+        if code != 0:
+            return False, (err or out or "операция не выполнена")[:300]
+        return True, "база %s: %s завершено" % (name, action)
+    if action not in ("optimize", "analyze"):
+        return False, "для PostgreSQL доступны только оптимизация и анализ"
+    code, _o, err = _pg_psql("VACUUM (ANALYZE);", db=name, timeout=600)
+    if code != 0:
+        return False, (err or "VACUUM не выполнен")[:300]
+    return True, "база %s: VACUUM ANALYZE выполнено" % name
+
+
+def set_charset(name, preset, engine="mysql"):
+    """Меняет кодировку/коллацию пустой/существующей базы (MySQL)."""
+    engine = engine or "mysql"
+    if engine != "mysql":
+        return False, "смена кодировки поддерживается только для MySQL/MariaDB"
+    if not valid_name(name, engine):
+        return False, "некорректное имя базы"
+    c = MYSQL_CHARSET_BY_ID.get(preset or "")
+    if not c:
+        return False, "неизвестная кодировка"
+    if CTX.demo:
+        return True, "демо: кодировка изменена на %s" % c["charset"]
+    if not engine_ok(engine):
+        return False, "СУБД не установлена"
+    code, _o, err = _mysql_query(name, c["sql"], timeout=120)
+    if code != 0:
+        return False, (err or "не удалось изменить кодировку")[:300]
+    CTX.store.log_action("База %s: кодировка %s / %s"
+                         % (name, c["charset"], c["collation"]))
+    return True, "кодировка базы %s: %s (%s)" % (name, c["charset"],
+                                                 c["collation"])
 
 
 # ---------------------------------------------------------- пользователи ---

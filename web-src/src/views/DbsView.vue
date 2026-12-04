@@ -29,12 +29,13 @@ const router = useRouter();
 const route = useRoute();
 
 interface DbEngine { id: string; name: string; available: boolean }
-interface DbRow { name: string; engine?: string; user?: string; tables?: number; size_bytes?: number }
+interface DbRow { name: string; engine?: string; user?: string; tables?: number; size_bytes?: number; charset?: string; collation?: string }
 
 const loading = ref(true);
 const failed = ref(false);
 const engines = ref<DbEngine[]>([]);
 const dbs = ref<DbRow[]>([]);
+const charsets = ref<{ id: string; label: string; charset: string; collation: string }[]>([]);
 
 const dbFilter = ref(dbFilterSaved);
 
@@ -66,6 +67,7 @@ async function load(): Promise<void> {
     const d = await api('/api/db');
     engines.value = d.engines || [];
     dbs.value = d.dbs || [];
+    charsets.value = d.charsets || [];
     failed.value = false;
   } catch (e) {
     failed.value = true;
@@ -89,6 +91,7 @@ const crtEngine = ref('mysql');
 const crtName = ref('');
 const crtUser = ref('');
 const crtPass = ref('');
+const crtCharset = ref('utf8mb4_unicode_ci');
 const crtNameEl = ref<HTMLInputElement | null>(null);
 
 function dbCreateDlg(engine?: string): void {
@@ -100,6 +103,7 @@ function dbCreateDlg(engine?: string): void {
   crtName.value = auto;
   crtUser.value = auto + '_u';
   crtPass.value = genPassword();
+  crtCharset.value = charsets.value[0]?.id || 'utf8mb4_unicode_ci';
   crtDlg.value = true;
   void nextTick();
   setTimeout(() => { crtNameEl.value?.select(); }, 60);
@@ -112,7 +116,9 @@ async function dbCreate(): Promise<void> {
   const name = crtName.value.trim(), user = crtUser.value.trim(),
         pass = crtPass.value, engine = crtEngine.value;
   try {
-    await api('/api/db/create', { method: 'POST', body: { name, user, password: pass, engine } });
+    await api('/api/db/create', { method: 'POST', body: {
+      name, user, password: pass, engine,
+      charset: engine === 'mysql' ? crtCharset.value : '' } });
     crtDlg.value = false;
     creds.value = { name, user, pass, engine };
     credsDlg.value = true;
@@ -204,6 +210,85 @@ async function dbPassSave(): Promise<void> {
     pwDlg.value = false;
     pwDoneDlg.value = true;
   } catch (e) { toastErr(e); }
+}
+
+/* ---------- сервис базы: очистка, кодировка, обслуживание ---------- */
+const svcOpen = ref(false);
+const svcRow = ref<DbRow | null>(null);
+const svcInfo = ref<any | null>(null);
+const svcTables = ref<any[]>([]);
+const svcLoading = ref(false);
+const svcBusy = ref('');
+const svcCharset = ref('');
+
+async function dbService(row: DbRow): Promise<void> {
+  svcRow.value = row;
+  svcOpen.value = true;
+  svcLoading.value = true;
+  svcInfo.value = null;
+  svcTables.value = [];
+  const q = '?name=' + encodeURIComponent(row.name) +
+    '&engine=' + encodeURIComponent(row.engine || 'mysql');
+  try {
+    const [i, t] = await Promise.all([
+      api('/api/db/info' + q),
+      api('/api/db/tables' + q),
+    ]);
+    svcInfo.value = i.info;
+    svcTables.value = t.tables || [];
+    const cur = charsets.value.find((c) => c.charset === i.info.charset);
+    svcCharset.value = cur ? cur.id : (charsets.value[0]?.id || '');
+  } catch (e) { toastErr(e); }
+  svcLoading.value = false;
+}
+
+async function svcReload(): Promise<void> {
+  if (svcRow.value) await dbService(svcRow.value);
+  await load();
+}
+
+function dbClear(row?: DbRow): void {
+  const r0 = row || svcRow.value;
+  if (!r0) return;
+  confirmDlg('Очистить базу данных',
+    'Все таблицы и представления базы «' + r0.name + '» будут удалены. ' +
+    'Сама база останется, пользователь и пароль не изменятся. ' +
+    'Продолжить? Сначала лучше сделать экспорт.',
+    async () => {
+      try {
+        const r = await api('/api/db/clear', { method: 'POST', body: {
+          name: r0.name, engine: r0.engine || 'mysql' } });
+        toast(r.message);
+        if (svcOpen.value) await svcReload(); else await load();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+async function dbMaint(action: string): Promise<void> {
+  const r0 = svcRow.value;
+  if (!r0 || svcBusy.value) return;
+  svcBusy.value = action;
+  try {
+    const r = await api('/api/db/maintenance', { method: 'POST', body: {
+      name: r0.name, engine: r0.engine || 'mysql', action } });
+    toast(r.message);
+    await svcReload();
+  } catch (e) { toastErr(e); }
+  finally { svcBusy.value = ''; }
+}
+
+async function dbCharsetApply(): Promise<void> {
+  const r0 = svcRow.value;
+  if (!r0 || svcBusy.value || !svcCharset.value) return;
+  svcBusy.value = 'charset';
+  try {
+    const r = await api('/api/db/charset', { method: 'POST', body: {
+      name: r0.name, engine: r0.engine || 'mysql',
+      charset: svcCharset.value } });
+    toast(r.message);
+    await svcReload();
+  } catch (e) { toastErr(e); }
+  finally { svcBusy.value = ''; }
 }
 
 /* ---------- SQL-консоль (MariaDB / PostgreSQL) ---------- */
@@ -382,7 +467,12 @@ function dbDel(name: string, engine: string): void {
             </tr></thead>
             <tbody>
               <tr v-for="db in filtered" :key="(db.engine || 'mysql') + ':' + db.name">
-                <td><b class="mono">{{ db.name }}</b></td>
+                <td>
+                  <b class="mono">{{ db.name }}</b>
+                  <div v-if="db.charset" class="faint" style="font-size:11px">
+                    {{ db.charset }}<template v-if="db.collation"> · {{ db.collation }}</template>
+                  </div>
+                </td>
                 <td><span class="pill" :class="(db.engine || 'mysql') === 'pg' ? 'info' : 'gray'">
                   <BrandLogo :brand="dbBrand(db.engine)" :size="14" fallback="db" />
                   {{ engName(db.engine || 'mysql') }}</span></td>
@@ -406,6 +496,12 @@ function dbDel(name: string, engine: string): void {
                     <button v-if="me.expert" class="btn sm" title="SQL-запросы к базе"
                             @click="dbSqlDlg(db.name, db.engine || 'mysql')">
                       <UiIcon name="term" :size="14" /> SQL</button>
+                    <button class="btn sm" title="Кодировка, таблицы, обслуживание"
+                            @click="dbService(db)">
+                      <UiIcon name="gear" :size="14" /> Сервис</button>
+                    <button class="btn sm danger" title="Удалить все таблицы, оставив саму базу"
+                            @click="dbClear(db)">
+                      <UiIcon name="refresh" :size="14" /> Очистить</button>
                     <button class="btn sm icon danger" title="Удалить базу"
                             @click="dbDel(db.name, db.engine || 'mysql')">
                       <UiIcon name="trash" :size="14" /></button>
@@ -458,6 +554,15 @@ function dbDel(name: string, engine: string): void {
         <label>Пользователь</label>
         <input v-model="crtUser" type="text" class="mono" placeholder="например, shop_user">
       </div>
+      <div v-if="crtEngine === 'mysql'" class="field">
+        <label>Кодировка и сравнение</label>
+        <UiSelect v-model="crtCharset"
+                  :options="charsets.map((c) => ({ value: c.id, label: c.label }))" />
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          Для новых сайтов обычно нужен utf8mb4 Unicode. cp1251/utf8 — только
+          для старых баз, иначе кириллица может отображаться «кракозябрами».
+        </div>
+      </div>
       <PwField v-model="crtPass" label="Пароль базы"
                hint="Пароль понадобится при установке сайта (например, WordPress). Скопируйте его кнопкой справа." />
       <template #footer>
@@ -486,6 +591,77 @@ function dbDel(name: string, engine: string): void {
       <template #footer>
         <button class="btn primary" @click="credsDone()">Готово</button>
         <button class="btn" @click="credsToSites()">Создать сайт →</button>
+      </template>
+    </AppModal>
+
+    <!-- ======== сервис базы ======== -->
+    <AppModal :open="svcOpen"
+              :title="'Сервис базы «' + (svcRow ? svcRow.name : '') + '»'"
+              wide @close="svcOpen = false">
+      <div v-if="svcLoading" class="empty">Читаю параметры базы…</div>
+      <template v-else-if="svcInfo">
+        <div class="kv">
+          <b>СУБД</b><span>{{ engName(svcInfo.engine) }}</span>
+          <b>Кодировка</b><span class="mono">{{ svcInfo.charset || '—' }}</span>
+          <b>Сравнение</b><span class="mono">{{ svcInfo.collation || '—' }}</span>
+          <b>Таблиц</b><span>{{ svcInfo.tables }}</span>
+          <b>Размер</b><span>{{ fmtSize(svcInfo.size_bytes) }}</span>
+        </div>
+
+        <div v-if="svcInfo.engine === 'mysql'" class="card" style="margin:12px 0;padding:12px 14px">
+          <b>Кодировка по умолчанию</b>
+          <div class="row" style="margin-top:8px;align-items:center;gap:8px">
+            <UiSelect v-model="svcCharset" style="flex:1"
+                      :options="charsets.map((c) => ({ value: c.id, label: c.label }))" />
+            <button class="btn" :disabled="!!svcBusy" @click="dbCharsetApply()">
+              Применить</button>
+          </div>
+          <div class="faint" style="font-size:11.5px;margin-top:6px">
+            Меняет кодировку только для новых таблиц. Уже созданные таблицы
+            нужно перекодировать отдельно (иначе кириллица может остаться
+            «кракозябрами»).
+          </div>
+        </div>
+
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin:12px 0">
+          <button class="btn sm" :disabled="!!svcBusy" @click="dbMaint('optimize')">
+            {{ svcBusy === 'optimize' ? 'Оптимизирую…' : 'Оптимизировать' }}</button>
+          <button class="btn sm" :disabled="!!svcBusy" @click="dbMaint('analyze')">
+            {{ svcBusy === 'analyze' ? 'Анализирую…' : 'Анализ' }}</button>
+          <button v-if="svcInfo.engine === 'mysql'" class="btn sm" :disabled="!!svcBusy"
+                  @click="dbMaint('check')">
+            {{ svcBusy === 'check' ? 'Проверяю…' : 'Проверить' }}</button>
+          <button v-if="svcInfo.engine === 'mysql'" class="btn sm" :disabled="!!svcBusy"
+                  @click="dbMaint('repair')">
+            {{ svcBusy === 'repair' ? 'Починяю…' : 'Починить' }}</button>
+          <span class="spacer"></span>
+          <button class="btn sm danger" :disabled="!!svcBusy" @click="dbClear()">
+            Очистить базу…</button>
+        </div>
+
+        <div class="card" style="padding:6px 10px">
+          <div class="card-h" style="padding:8px 4px 0">
+            <span class="card-t">Таблицы</span>
+            <span class="pill gray" style="margin-left:auto">{{ svcTables.length }}</span>
+          </div>
+          <div class="twrap" style="max-height:280px;overflow:auto">
+            <table>
+              <thead><tr><th>Имя</th><th>Движок</th><th>Строк</th><th>Размер</th></tr></thead>
+              <tbody>
+                <tr v-for="t in svcTables" :key="t.name">
+                  <td class="mono">{{ t.name }}</td>
+                  <td class="muted">{{ t.engine || '—' }}</td>
+                  <td>{{ t.rows }}</td>
+                  <td>{{ fmtSize(t.size_bytes) }}</td>
+                </tr>
+                <tr v-if="!svcTables.length"><td colspan="4" class="empty">таблиц нет</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn primary" @click="svcOpen = false">Закрыть</button>
       </template>
     </AppModal>
 

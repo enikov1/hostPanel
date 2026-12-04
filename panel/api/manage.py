@@ -52,6 +52,7 @@ def db_list(handler, qs):
     # обе СУБД одним списком: у каждой записи поле engine, UI фильтрует
     dbs = db_mod.list_dbs("mysql") + db_mod.list_dbs("pg")
     return ok(dbs=dbs, engines=db_mod.engines(),
+              charsets=db_mod.charsets("mysql"),
               mysql_available=db_mod.available())
 
 
@@ -68,11 +69,74 @@ def db_create(handler, body):
         return err("имя базы и пользователя: латиница, цифры, _, "
                    "до 63 симв.")
     okc, errs = db_mod.create(name, user, body.get("password") or
-                              utils.gen_password(), engine)
+                              utils.gen_password(), engine,
+                              charset=str(body.get("charset") or ""))
     if okc:
         return done("база %s создана (%s)"
                     % (name, db_mod.engine_name(engine)))
     return err(errs, 500)
+
+
+@get("/api/db/info")
+def db_info(handler, qs):
+    name = (qs.get("name", [""])[0] or "").lower()
+    engine = (qs.get("engine", ["mysql"])[0] or "mysql")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    data, e = db_mod.info(name, engine)
+    if e:
+        return err(e, 500)
+    return ok(info=data)
+
+
+@get("/api/db/tables")
+def db_tables(handler, qs):
+    name = (qs.get("name", [""])[0] or "").lower()
+    engine = (qs.get("engine", ["mysql"])[0] or "mysql")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    return ok(tables=db_mod.tables(name, engine))
+
+
+@post("/api/db/clear")
+def db_clear(handler, body):
+    """Удаляет все таблицы базы, сама база остаётся."""
+    name = str(body.get("name") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    okc, msg = db_mod.clear(name, engine)
+    if okc:
+        return done(msg)
+    return err(msg, 500)
+
+
+@post("/api/db/maintenance")
+def db_maintenance(handler, body):
+    """Оптимизация/анализ/проверка/починка таблиц."""
+    name = str(body.get("name") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    action = str(body.get("action") or "")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    okc, msg = db_mod.maintenance(name, action, engine)
+    if okc:
+        return done(msg)
+    return err(msg, 500)
+
+
+@post("/api/db/charset")
+def db_charset(handler, body):
+    """Смена кодировки/коллации базы (MySQL/MariaDB)."""
+    name = str(body.get("name") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    preset = str(body.get("charset") or "")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    okc, msg = db_mod.set_charset(name, preset, engine)
+    if okc:
+        return done(msg)
+    return err(msg, 500)
 
 
 @post("/api/db/delete")
