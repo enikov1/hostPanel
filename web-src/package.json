@@ -1,7 +1,7 @@
 {
   "name": "hostpanel-web",
   "private": true,
-  "version": "2.24.4",
+  "version": "2.24.5",
   "type": "module",
   "scripts": {
     "build": "vue-tsc --noEmit && vite build",

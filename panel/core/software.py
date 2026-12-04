@@ -71,6 +71,9 @@ def _php_item(ver):
                     "mbstring, xml, zip, bcmath, intl, opcache; остальные "
                     "модули — на странице «Пакеты и обновления»" % ver,
             "apt": pkgs, "skip_missing": True,
+            # для PHP «установлен» = есть именно FPM-юнит: одного
+            # phpX.Y-cli (бинарь) недостаточно, без FPM сайт не получит пул
+            "require_units": True,
             "provide_bins": ["php%s" % ver], "provide_units": ["php%s-fpm" % ver],
             "pre_install": ENSURE_SURY,
             "post_install": [["systemctl", "enable", "--now",
@@ -243,7 +246,13 @@ def item_status(item):
             active_unit = True
     # пустой список файлов не должен означать «всё найдено» (all([]) == True)
     has_files = bool(files) and all(os.path.exists(p) for p in files)
-    if not (has_bin or has_unit or has_files):
+    if item.get("require_units"):
+        # PHP: без реального FPM-юнита версия для сайтов недоступна,
+        # даже если случайно установлен только phpX.Y-cli
+        installed = has_unit
+    else:
+        installed = has_bin or has_unit or has_files
+    if not installed:
         return "missing"
     return "active" if active_unit else "installed"
 
