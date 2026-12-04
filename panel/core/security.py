@@ -244,10 +244,21 @@ def _ref_lines_for(sec):
     return lines
 
 
-def waf_wanted():
-    """[(domain, ua_lines, ref_lines)] сайтов с тонкими WAF-правилами."""
+def waf_wanted(extra_site=None):
+    """[(domain, ua_lines, ref_lines)] сайтов с тонкими WAF-правилами.
+
+    extra_site — сайт, которого ещё нет в хранилище (создание): его
+    карты тоже нужны, иначе конфиг сайта сошлётся на необъявленную
+    переменную и nginx -t упадёт."""
+    sites = []
+    if CTX.store is not None:
+        sites = list(CTX.store.data.get("sites") or [])
+    if extra_site:
+        sites = [s for s in sites
+                 if s.get("domain") != extra_site.get("domain")]
+        sites.append(extra_site)
     out = []
-    for site in CTX.store.data.get("sites", []):
+    for site in sites:
         sec = site.get("security") or {}
         ua = _ua_lines_for(sec, _key(site["domain"]))
         ref = _ref_lines_for(sec)
@@ -256,9 +267,9 @@ def waf_wanted():
     return out
 
 
-def ensure_waf_conf():
+def ensure_waf_conf(extra_site=None):
     """conf.d/hostpanel-waf.conf: карты $http_user_agent / $http_referer."""
-    wanted = waf_wanted()
+    wanted = waf_wanted(extra_site)
     if not wanted:
         content = "# HostPanel: тонкие WAF-правила не заданы\n"
     else:

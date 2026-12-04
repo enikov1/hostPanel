@@ -216,10 +216,15 @@ def fpm_conf_path(site):
     return "/etc/php/%s/fpm/pool.d/%s.conf" % (php, pool_name(site["domain"]))
 
 
+def nginx_test():
+    """Проверка синтаксиса nginx: (ok, текст ошибки)."""
+    code, _out, err = run(["nginx", "-t"], timeout=30)
+    return code == 0, (err or "").strip()
+
+
 def validate_nginx():
     """Проверка синтаксиса nginx; True если конфиг валиден."""
-    code, _out, _err = run(["nginx", "-t"], timeout=30)
-    return code == 0
+    return nginx_test()[0]
 
 
 def validate_apache():
@@ -291,12 +296,15 @@ def write_site_configs(site, old_domain=None):
             if not ok_rl and CTX.store:
                 CTX.store.notify("Rate-limit %s: %s" % (domain, err_rl),
                                  "warn")
-        ok_waf, err_waf = sec_mod.ensure_waf_conf()
+        # site передаём явно: нового сайта ещё нет в хранилище, а его
+        # map-переменные ($hp_ua_*) уже нужны в генерируемом конфиге
+        ok_waf, err_waf = sec_mod.ensure_waf_conf(site)
         if not ok_waf and CTX.store:
             CTX.store.notify("WAF %s: %s" % (domain, err_waf), "warn")
 
     # -- nginx ----------------------------------------------------------
     nginx_written = False
+    nginx_link_created = False
     old_nginx = None
     # конфиг nginx нужен всем типам, кроме чистого apache
     # (static и nginx+node тоже обслуживаются через nginx)
@@ -406,8 +414,9 @@ def write_site_configs(site, old_domain=None):
         write_text_atomic(av, conf)
         nginx_written = True
         en = "/etc/nginx/sites-enabled/%s.conf" % domain
-        if not os.path.exists(en):
+        if not os.path.lexists(en):
             os.symlink(av, en)
+            nginx_link_created = True
 
     # -- apache ----------------------------------------------------------
     apache_written = False
@@ -454,10 +463,22 @@ def write_site_configs(site, old_domain=None):
     # -- валидация и откат ---------------------------------------------------
     ok = True
     errs = []
-    if nginx_written and not validate_nginx():
-        ok = False
-        errs.append("nginx: ошибка синтаксиса, конфиг откачен")
-        _restore(nginx_conf_path(domain), old_nginx)
+    if nginx_written:
+        nginx_ok, nginx_err = nginx_test()
+        if not nginx_ok:
+            ok = False
+            # текст nginx -t в сообщении: иначе причину не видно в UI
+            reason = (nginx_err.splitlines() or ["ошибка синтаксиса"])[0]
+            errs.append("nginx: %s (конфиг откачен)" % reason)
+            _restore(nginx_conf_path(domain), old_nginx)
+            # ссылку, созданную в этом вызове, тоже убираем: иначе в
+            # sites-enabled остаётся висячий симлинк и nginx -t падает
+            # навсегда, уже независимо от конфига сайта
+            if nginx_link_created:
+                try:
+                    os.remove("/etc/nginx/sites-enabled/%s.conf" % domain)
+                except OSError:
+                    pass
     if apache_written and not validate_apache():
         ok = False
         errs.append("apache: ошибка синтаксиса, конфиг откачен")
