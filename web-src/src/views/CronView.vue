@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /* ============ Страница: Планировщик (cron) + выбор файла ============ */
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import { api } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
@@ -13,9 +13,18 @@ import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import FilePickerModal from './cron/FilePickerModal.vue';
 
 interface CronJob { expr: string; command: string; comment?: string; enabled: boolean }
-interface SiteRow { domain: string; docroot: string }
+interface SiteRow { id?: number; domain: string; docroot: string; engines?: Record<string, any> }
 interface LastRun { code: number; at: Date }
-interface CronTemplate { icon: string; title: string; desc: string; expr: string; command: string; comment: string }
+interface CronTemplate {
+  icon: string; title: string; desc: string; group: string;
+  expr?: string; command?: string; comment?: string;
+  /** несколько задач из одного шаблона (например, проверка типов Alloha) */
+  batch?: { expr: string; command: string; comment: string }[];
+  /** требует выбора сайта: alloha — домен+секрет, dle — каталог сайта */
+  need?: 'alloha' | 'dle';
+  /** относительные пути, которые должны существовать в папке сайта */
+  check?: string[];
+}
 
 const CRON_PRESETS: [string, string][] = [
   ['* * * * *', 'каждую минуту'],
@@ -33,20 +42,94 @@ const CRON_PRESETS: [string, string][] = [
 
 /* ---- готовые задачи в один клик ---- */
 const TEMPLATES: CronTemplate[] = [
-  { icon: 'archive', title: 'Ежедневный бэкап всех сайтов', desc: 'Копия всех сайтов и баз раз в сутки',
+  { icon: 'archive', group: 'Система',
+    title: 'Ежедневный бэкап всех сайтов', desc: 'Копия всех сайтов и баз раз в сутки',
     expr: '0 3 * * *', command: 'hcp-backup --all', comment: 'Ежедневный бэкап всех сайтов' },
-  { icon: 'file', title: 'Еженедельная очистка старых логов', desc: 'Сжатые логи старше 30 дней удаляются',
+  { icon: 'file', group: 'Система',
+    title: 'Еженедельная очистка старых логов', desc: 'Сжатые логи старше 30 дней удаляются',
     expr: '0 4 * * 0', command: "find /var/log/hostpanel -name '*.gz' -mtime +30 -delete",
     comment: 'Еженедельная очистка старых логов' },
-  { icon: 'pkg', title: 'Очистка кеша apt', desc: 'Освобождает место на диске по воскресеньям',
+  { icon: 'pkg', group: 'Система',
+    title: 'Очистка кеша apt', desc: 'Освобождает место на диске по воскресеньям',
     expr: '0 5 * * 0', command: 'apt-get clean', comment: 'Очистка кеша apt по воскресеньям' },
-  { icon: 'globe', title: 'Проверка доступности сайта', desc: 'Проверка каждые 5 минут — впишите свой домен вместо СУБДОМЕН',
-    expr: '*/5 * * * *', command: 'curl -fsS http://СУБДОМЕН/ -o /dev/null || echo FAIL',
-    comment: 'Проверка доступности сайта' },
-  { icon: 'trash', title: 'Удаление временных файлов', desc: 'Файлы в /tmp старше недели удаляются раз в час',
+  { icon: 'trash', group: 'Система',
+    title: 'Удаление временных файлов', desc: 'Файлы в /tmp старше недели удаляются раз в час',
     expr: '0 * * * *', command: 'find /tmp -type f -mtime +7 -delete',
     comment: 'Удаление временных файлов раз в час' },
+  { icon: 'globe', group: 'Мониторинг',
+    title: 'Проверка доступности сайта', desc: 'Проверка каждые 5 минут — впишите свой домен вместо СУБДОМЕН',
+    expr: '*/5 * * * *', command: 'curl -fsS http://СУБДОМЕН/ -o /dev/null || echo FAIL',
+    comment: 'Проверка доступности сайта' },
+
+  /* ---- Alloha (модуль DLE) ---- */
+  { icon: 'ext', group: 'Alloha (DLE)', need: 'alloha',
+    title: 'Alloha: автообновление раз в час',
+    desc: 'Обновляет базу Alloha (последние добавленные) каждый час',
+    expr: '0 * * * *',
+    command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&last&secret_key={secret}"',
+    comment: 'Alloha: автообновление',
+    check: ['engine/ajax/controller.php'] },
+  { icon: 'refresh', group: 'Alloha (DLE)', need: 'alloha',
+    title: 'Alloha: автодобавление (раз в 2 минуты)',
+    desc: 'Рекомендуемый режим — добавляет новые материалы почти сразу',
+    expr: '*/2 * * * *',
+    command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&secret_key={secret}"',
+    comment: 'Alloha: автодобавление',
+    check: ['engine/ajax/controller.php'] },
+  { icon: 'pkg', group: 'Alloha (DLE)', need: 'alloha',
+    title: 'Alloha: проверка новинок (6 типов)',
+    desc: 'Фильмы, сериалы, аниме, аниме-сериалы, ТВ-шоу, трейлеры — по одному запуску в сутки',
+    comment: 'Alloha: проверка новинок',
+    check: ['engine/ajax/controller.php'],
+    batch: [
+      { expr: '0 0 * * *', comment: 'Alloha: новинки — фильмы',
+        command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&type=film&secret_key={secret}"' },
+      { expr: '0 4 * * *', comment: 'Alloha: новинки — сериалы',
+        command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&type=serial&secret_key={secret}"' },
+      { expr: '0 8 * * *', comment: 'Alloha: новинки — аниме',
+        command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&type=anime&secret_key={secret}"' },
+      { expr: '0 12 * * *', comment: 'Alloha: новинки — аниме-сериалы',
+        command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&type=animeserial&secret_key={secret}"' },
+      { expr: '0 16 * * *', comment: 'Alloha: новинки — ТВ-шоу',
+        command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&type=tvshow&secret_key={secret}"' },
+      { expr: '0 20 * * *', comment: 'Alloha: новинки — трейлеры',
+        command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&type=trailer&secret_key={secret}"' },
+    ] },
+  { icon: 'shield', group: 'Alloha (DLE)', need: 'alloha',
+    title: 'Alloha: проверка дублей',
+    desc: 'Дополнительный запуск поиска дублей раз в сутки',
+    expr: '30 3 * * *',
+    command: '/usr/bin/wget --no-check-certificate -O /dev/null -q "https://{domain}/engine/ajax/controller.php?mod=alloha&secret_key={secret}&dup"',
+    comment: 'Alloha: проверка дублей',
+    check: ['engine/ajax/controller.php'] },
+
+  /* ---- DLE ---- */
+  { icon: 'ext', group: 'DLE', need: 'dle',
+    title: 'DLE: TMDB sync (kg_cron_cli.php)',
+    desc: 'Синхронизация с TMDB каждые 15 минут (модуль KG)',
+    expr: '*/15 * * * *',
+    command: 'cd "{base_dir}" && /usr/bin/php -f "engine/modules/kg_cron_cli.php"',
+    comment: 'DLE: TMDB sync',
+    check: ['engine/modules/kg_cron_cli.php'] },
+  { icon: 'clock', group: 'DLE', need: 'dle',
+    title: 'DLE: cron.php раз в час',
+    desc: 'Штатные задачи DLE (новости, почта, обслуживание)',
+    expr: '0 * * * *',
+    command: 'cd "{base_dir}" && /usr/bin/php "cron.php"',
+    comment: 'DLE: cron.php',
+    check: ['cron.php'] },
 ];
+
+/** Шаблоны, сгруппированные для отображения по категориям. */
+const templateGroups = computed(() => {
+  const order: string[] = [];
+  const map: Record<string, CronTemplate[]> = {};
+  for (const t of TEMPLATES) {
+    if (!map[t.group]) { map[t.group] = []; order.push(t.group); }
+    map[t.group].push(t);
+  }
+  return order.map((name) => ({ name, items: map[name] }));
+});
 
 /* ---- форматирование дат (кратко: «5 ноя, 03:00») ---- */
 const MONS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
@@ -227,8 +310,11 @@ const editNext = computed(() => {
   return d ? 'Следующий запуск при таком расписании: ' + fmtNext(d) : '';
 });
 
-function loadSites(): void {
-  api('/api/sites').then((d) => { sites.value = d.sites || []; }).catch(() => {});
+async function loadSites(): Promise<void> {
+  try {
+    const d = await api('/api/sites');
+    sites.value = d.sites || [];
+  } catch (e) { /* список останется прежним */ }
 }
 
 function remember(): void {
@@ -257,6 +343,7 @@ function openEdit(idx: number): void {
 /** Индекс уже добавленной задачи с такой же командой (-1 — нет). */
 function templateIndex(t: CronTemplate): number {
   const cmd = (t.command || '').trim();
+  if (!cmd) return -1;
   return jobs.value.findIndex((j) => (j.command || '').trim() === cmd);
 }
 
@@ -271,14 +358,129 @@ function useTemplate(t: CronTemplate): void {
   }
   draft = null;
   editIdx.value = -1;
-  fExpr.value = t.expr;
-  fCmd.value = t.command;
-  fCmt.value = t.comment;
+  fExpr.value = t.expr || '0 3 * * *';
+  fCmd.value = t.command || '';
+  fCmt.value = t.comment || t.title;
   siteSel.value = '';
   editOpen.value = true;
   loadSites();
-  if (t.command.includes('СУБДОМЕН'))
+  if ((t.command || '').includes('СУБДОМЕН'))
     toast('Впишите адрес своего сайта вместо СУБДОМЕН', 'warn');
+}
+
+/* ---------- параметризованные шаблоны (Alloha / DLE) ---------- */
+const presetOpen = ref(false);
+const presetTpl = ref<CronTemplate | null>(null);
+const presetSiteId = ref(0);
+const presetSecret = ref('');
+const presetForce = ref(false);
+const presetChecking = ref(false);
+const presetFiles = ref<{ label: string; path: string; exists: boolean }[]>([]);
+
+const presetSite = computed(() =>
+  sites.value.find((s) => s.id === presetSiteId.value) || null);
+const presetBase = computed(() =>
+  (presetSite.value?.docroot || '').replace(/[\\/]+$/, ''));
+const presetDomain = computed(() => presetSite.value?.domain || '');
+const presetFilesOk = computed(() =>
+  presetFiles.value.every((f) => f.exists));
+const presetCanAdd = computed(() => {
+  const t = presetTpl.value;
+  if (!t || !presetSiteId.value) return false;
+  if (t.need === 'alloha' && !presetSecret.value.trim()) return false;
+  return presetFilesOk.value || presetForce.value;
+});
+const presetCommands = computed(() => {
+  const t = presetTpl.value;
+  if (!t) return [];
+  const items = t.batch && t.batch.length ? t.batch
+    : [{ expr: t.expr || '', command: t.command || '',
+         comment: t.comment || t.title }];
+  const base = presetBase.value;
+  const domain = presetDomain.value;
+  const secret = presetSecret.value.trim();
+  const fill = (s: string): string => s
+    .split('{base_dir}').join(base)
+    .split('{domain}').join(domain)
+    .split('{secret}').join(encodeURIComponent(secret));
+  return items.map((x) => ({ expr: x.expr, comment: x.comment,
+                             command: fill(x.command) }));
+});
+
+let presetCheckGen = 0;
+
+async function checkPresetFiles(): Promise<void> {
+  const gen = ++presetCheckGen;
+  const t = presetTpl.value;
+  presetFiles.value = [];
+  if (!t || !t.check || !t.check.length) return;
+  const base = presetBase.value;
+  if (!base) return;
+  presetChecking.value = true;
+  const found: { label: string; path: string; exists: boolean }[] = [];
+  for (const rel of t.check) {
+    const path = base + '/' + rel.replace(/^[\\/]+/, '');
+    let exists = false;
+    try {
+      const r = await api('/api/files/exists?path=' +
+        encodeURIComponent(path));
+      exists = !!r.exists;
+    } catch (e) { exists = false; }
+    if (gen !== presetCheckGen) return; // уже выбран другой сайт/шаблон
+    found.push({ label: rel, path, exists });
+  }
+  if (gen !== presetCheckGen) return;
+  presetFiles.value = found;
+  presetChecking.value = false;
+}
+
+watch(presetSiteId, () => { void checkPresetFiles(); });
+
+async function openPreset(t: CronTemplate): Promise<void> {
+  presetTpl.value = t;
+  presetSecret.value = '';
+  presetForce.value = false;
+  presetFiles.value = [];
+  presetOpen.value = true;
+  await loadSites();
+  // сначала сайты с установленным DLE (если он отмечен), иначе все
+  const dle = sites.value.filter((s) => s.id && s.engines && s.engines.dle);
+  const list = dle.length ? dle : sites.value.filter((s) => s.id);
+  presetSiteId.value = list[0]?.id || 0;
+  await checkPresetFiles();
+}
+
+async function addPreset(): Promise<void> {
+  if (!presetCanAdd.value) return;
+  const items = presetCommands.value;
+  if (!items.length) return;
+  const prev = jobs.value.map((x) => ({ ...x }));
+  let added = 0;
+  let skipped = 0;
+  for (const c of items) {
+    const cmd = c.command.trim();
+    if (!cmd) continue;
+    if (jobs.value.some((j) => (j.command || '').trim() === cmd)) {
+      skipped++;
+      continue;
+    }
+    jobs.value.push({ expr: c.expr, command: cmd,
+                      comment: c.comment, enabled: true });
+    added++;
+  }
+  if (!added) {
+    toast('Все задачи из этого шаблона уже есть в расписании', 'warn');
+    presetOpen.value = false;
+    return;
+  }
+  if (!(await cronSave())) {
+    jobs.value = prev;
+    toast('Не удалось сохранить задачи — исправьте ошибку и повторите', 'err');
+    return;
+  }
+  presetOpen.value = false;
+  toast('Добавлено задач: ' + added +
+        (skipped ? ', уже было: ' + skipped : ''));
 }
 
 function siteInsert(): void {
@@ -467,24 +669,35 @@ const tmplOpen = ref(false);
           <button class="btn sm" type="button" :title="tmplOpen ? 'Свернуть' : 'Развернуть'">
             <UiIcon :name="tmplOpen ? 'up' : 'down'" :size="13" /></button>
         </div>
-        <div v-if="tmplOpen" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px">
-          <div v-for="t in TEMPLATES" :key="t.title"
-               style="flex:1 1 260px;min-width:240px;border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px">
-            <div style="display:flex;align-items:center;gap:8px">
-              <UiIcon :name="t.icon" :size="16" />
-              <b style="font-size:13.5px">{{ t.title }}</b>
+        <div v-if="tmplOpen" style="margin-top:10px">
+          <div v-for="g in templateGroups" :key="g.name" class="tmpl-group">
+            <div class="tmpl-group-h">{{ g.name }}</div>
+            <div class="tmpl-grid">
+              <div v-for="t in g.items" :key="t.title" class="tmpl-card">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <UiIcon :name="t.icon" :size="16" />
+                  <b style="font-size:13.5px">{{ t.title }}</b>
+                </div>
+                <div class="faint" style="font-size:12px;margin:6px 0 4px">{{ t.desc }}</div>
+                <div style="margin:2px 0 8px">
+                  <span class="pill info">{{ cronHuman(t.expr || '') }}</span>
+                  <span v-if="t.batch" class="pill gray" style="margin-left:4px">
+                    задач: {{ t.batch.length }}</span>
+                </div>
+                <div class="mono faint" style="font-size:11px;word-break:break-all;margin-bottom:10px">
+                  {{ t.command || (t.batch ? t.batch[0].command : '') }}</div>
+                <template v-if="t.need">
+                  <button class="btn sm primary" @click="openPreset(t)">
+                    <UiIcon name="gear" :size="13" />Настроить</button>
+                </template>
+                <template v-else-if="templateIndex(t) >= 0">
+                  <button class="btn sm" @click="useTemplate(t)">
+                    <UiIcon name="check" :size="13" />Уже добавлена — открыть</button>
+                </template>
+                <button v-else class="btn sm primary" @click="useTemplate(t)">
+                  <UiIcon name="plus" :size="13" />Добавить</button>
+              </div>
             </div>
-            <div class="faint" style="font-size:12px;margin:6px 0 4px">{{ t.desc }}</div>
-            <div style="margin:2px 0 8px">
-              <span class="pill info">{{ cronHuman(t.expr) }}</span>
-            </div>
-            <div class="mono faint" style="font-size:11px;word-break:break-all;margin-bottom:10px">{{ t.command }}</div>
-            <template v-if="templateIndex(t) >= 0">
-              <button class="btn sm" @click="useTemplate(t)">
-                <UiIcon name="check" :size="13" />Уже добавлена — открыть</button>
-            </template>
-            <button v-else class="btn sm primary" @click="useTemplate(t)">
-              <UiIcon name="plus" :size="13" />Добавить</button>
           </div>
         </div>
       </div>
@@ -616,4 +829,94 @@ const tmplOpen = ref(false);
       <button class="btn" @click="runOpen = false">Закрыть</button>
     </template>
   </AppModal>
+
+  <!-- параметризованный шаблон: Alloha / DLE -->
+  <AppModal :open="presetOpen"
+            :title="presetTpl ? presetTpl.title : 'Шаблон задачи'"
+            wide @close="presetOpen = false">
+    <template v-if="presetTpl">
+      <div class="notice info">{{ presetTpl.desc }}</div>
+      <div class="field">
+        <label>Сайт</label>
+        <UiSelect v-model="presetSiteId"
+                  :options="sites.filter((s) => s.id).map((s) => ({ value: s.id as number, label: s.domain + (s.engines && s.engines.dle ? ' · DLE' : '') }))" />
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          Папка сайта: <span class="mono">{{ presetBase || '—' }}</span>
+        </div>
+      </div>
+      <div v-if="presetTpl.need === 'alloha'" class="field">
+        <label>Секретный ключ Alloha</label>
+        <input v-model="presetSecret" type="text" class="mono"
+               placeholder="secret_key из настроек модуля Alloha">
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          Настройки Alloha в админке DLE → раздел секретного ключа.
+          Ключ подставляется в URL автоматически.
+        </div>
+      </div>
+
+      <div v-if="presetTpl.check && presetTpl.check.length" class="field">
+        <label>Проверка файлов модуля</label>
+        <div v-if="presetChecking" class="empty">Проверяю файлы…</div>
+        <template v-else>
+          <div v-for="f in presetFiles" :key="f.path"
+               class="row" style="align-items:center;gap:8px;padding:3px 0">
+            <span class="pill" :class="f.exists ? 'ok' : 'err'">
+              {{ f.exists ? 'найден' : 'не найден' }}</span>
+            <span class="mono faint" style="font-size:12px;word-break:break-all">{{ f.path }}</span>
+          </div>
+        </template>
+        <div v-if="!presetChecking && !presetFilesOk" class="notice warn" style="margin-top:8px">
+          Файлы не найдены в папке выбранного сайта. Проверьте, что это
+          правильный сайт и DLE установлен именно там. Можно добавить задачу
+          всё равно, но она не будет работать, пока путь не исправят.
+          <div style="margin-top:6px">
+            <UiCheckbox v-model="presetForce">Добавить всё равно</UiCheckbox>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Будет добавлено задач: {{ presetCommands.length }}</label>
+        <div class="preset-cmds">
+          <div v-for="(c, i) in presetCommands" :key="i" class="preset-cmd">
+            <span class="pill info">{{ cronHuman(c.expr) }}</span>
+            <span class="faint">{{ c.comment }}</span>
+            <div class="mono">{{ c.command }}</div>
+          </div>
+        </div>
+      </div>
+      <div v-if="presetTpl.need === 'alloha' && !presetSecret.trim()"
+           class="notice warn">Укажите секретный ключ Alloha.</div>
+    </template>
+    <template #footer>
+      <button class="btn primary" :disabled="!presetCanAdd || presetChecking"
+              @click="addPreset()">
+        <UiIcon name="plus" :size="14" /> Добавить</button>
+      <button class="btn" @click="presetOpen = false">Отмена</button>
+    </template>
+  </AppModal>
 </template>
+
+<style scoped>
+.tmpl-group { margin-top: 14px; }
+.tmpl-group-h {
+  font-size: 12px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .06em; color: var(--faint); margin: 0 0 8px 2px;
+}
+.tmpl-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.tmpl-card {
+  flex: 1 1 260px; min-width: 240px; border: 1px solid var(--border);
+  border-radius: var(--r-md); padding: 12px 14px;
+  background: var(--panel);
+}
+.preset-cmds {
+  max-height: 240px; overflow: auto; border: 1px solid var(--border);
+  border-radius: var(--r-md); padding: 8px 10px;
+}
+.preset-cmd { padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.preset-cmd:last-child { border-bottom: none; }
+.preset-cmd .mono {
+  display: block; font-size: 11px; color: var(--faint);
+  word-break: break-all; margin-top: 3px;
+}
+</style>

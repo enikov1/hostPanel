@@ -444,6 +444,19 @@ def files_delete(handler, body):
     return done("удалено объектов: %d" % len(paths))
 
 
+@get("/api/files/exists")
+def files_exists(handler, qs):
+    """Проверка существования файла/папки (для шаблонов cron)."""
+    path = (qs.get("path", [""])[0] or "").strip()
+    if not path:
+        return err("путь не указан")
+    if not fm_allowed(path):
+        return err("путь недоступен", 403)
+    real = os.path.realpath(path)
+    return ok(exists=os.path.exists(real), is_dir=os.path.isdir(real),
+              path=real)
+
+
 @post("/api/files/rename")
 def files_rename(handler, body):
     path = body.get("path", "")
