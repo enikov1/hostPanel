@@ -671,6 +671,11 @@ function dbDel(name: string, engine: string): void {
       <div class="notice warn">Содержимое SQL-файла будет выполнено в базе
         «<b>{{ impName }}</b>»: существующие таблицы с теми же именами будут
         перезаписаны. Сначала сделайте экспорт текущей базы.</div>
+      <div class="faint" style="font-size:12px;margin:-6px 0 10px">
+        Дампы с MySQL 8 (collations вида <span class="mono">utf8mb4_0900_*</span>)
+        автоматически адаптируются под MariaDB: неподдерживаемые сравнения
+        заменяются на совместимые, импорт не падает с ERROR 1273.
+      </div>
       <div class="field">
         <label>Файл дампа (.sql, .sql.gz, .zip — до 200 МБ)</label>
         <input ref="impFileEl" type="file" accept=".sql,.gz,.zip">

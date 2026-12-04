@@ -688,6 +688,68 @@ def _decode_import(data, filename):
     return data.decode("utf-8", "replace"), ""
 
 
+def _supported_collations():
+    """Collations, которые реально знает текущая СУБД."""
+    code, out, _e = run(["mysql", "-N", "-B", "-e",
+                         "SELECT COLLATION_NAME FROM "
+                         "information_schema.COLLATIONS;"],
+                        as_root=True, timeout=30)
+    if code != 0:
+        return set()
+    return {ln.strip().lower() for ln in out.splitlines() if ln.strip()}
+
+
+def _fallback_collation(bad, supported):
+    """Ближайшая совместимая collation для неподдерживаемой."""
+    b = (bad or "").lower()
+    if b.startswith("utf8mb4"):
+        cands = ["utf8mb4_unicode_ci", "utf8mb4_general_ci",
+                 "utf8mb4_bin"]
+    elif b.startswith("utf8mb3") or b.startswith("utf8_"):
+        cands = ["utf8mb3_general_ci", "utf8_general_ci",
+                 "utf8mb4_unicode_ci"]
+    elif b.startswith("latin1"):
+        cands = ["latin1_swedish_ci", "latin1_general_ci"]
+    elif b.startswith("cp1251"):
+        cands = ["cp1251_general_ci"]
+    elif b.startswith("ascii"):
+        cands = ["ascii_general_ci"]
+    else:
+        cands = ["utf8mb4_unicode_ci", "utf8mb4_general_ci"]
+    for c in cands:
+        if c in supported:
+            return c
+    return next(iter(supported)) if supported else bad
+
+
+def _fix_mysql_collations(sql_text):
+    """Заменяет collations из MySQL 8 на совместимые с MariaDB.
+
+    Дампы, снятые на MySQL 8, содержат utf8mb4_0900_ai_ci и подобные —
+    MariaDB их не знает и падает с ERROR 1273, не создав таблицу.
+    Возвращает (исправленный текст, {старое: новое}).
+    """
+    supported = _supported_collations()
+    if not supported:
+        return sql_text, {}
+    # COLLATE name / COLLATE=name / COLLATE='name' / COLLATE = "name"
+    rx = re.compile(r"(COLLATE\s*=?\s*)(['\"]?)([A-Za-z0-9_]+)(\2)",
+                    re.IGNORECASE)
+    replaced = {}
+
+    def repl(m):
+        name = m.group(3)
+        if name.lower() in supported:
+            return m.group(0)
+        good = _fallback_collation(name, supported)
+        if good.lower() == name.lower():
+            return m.group(0)
+        replaced[name] = good
+        return m.group(1) + m.group(2) + good + m.group(4)
+
+    return rx.sub(repl, sql_text), replaced
+
+
 def import_dump(name, data, filename, engine="mysql"):
     """Импорт SQL-дампа в существующую базу. Возвращает (ok, сообщение)."""
     engine = engine or "mysql"
@@ -706,6 +768,13 @@ def import_dump(name, data, filename, engine="mysql"):
         return False, e
     if not sql_text.strip():
         return False, "файл пустой"
+    replaced = {}
+    if engine == "mysql":
+        # дампы MySQL 8 → MariaDB: чиним неизвестные collations до импорта
+        sql_text, replaced = _fix_mysql_collations(sql_text)
+        # внешние ключи не должны ломать порядок вставки
+        sql_text = ("SET FOREIGN_KEY_CHECKS=0;\n" + sql_text +
+                    "\nSET FOREIGN_KEY_CHECKS=1;\n")
     fd, path = tempfile.mkstemp(prefix="hp-import-", suffix=".sql")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -729,9 +798,14 @@ def import_dump(name, data, filename, engine="mysql"):
         CTX.store.notify("Импорт дампа в базу %s (%s, %s)"
                          % (name, engine_name(engine),
                             utils.human_size(len(data))))
-        return True, ("импорт выполнен (%s, %s)"
-                      % (filename or "без имени",
-                         utils.human_size(len(data))))
+        msg = ("импорт выполнен (%s, %s)"
+               % (filename or "без имени", utils.human_size(len(data))))
+        if replaced:
+            pairs = ", ".join("%s → %s" % (a, b)
+                              for a, b in list(replaced.items())[:3])
+            msg += ("; несовместимые collations заменены: %s%s"
+                    % (pairs, " …" if len(replaced) > 3 else ""))
+        return True, msg
     finally:
         try:
             os.remove(path)
