@@ -79,14 +79,21 @@ async function load(silent = false): Promise<void> {
 
 /* сохранение: собирает поля всех вкладок, как прежний siteSave */
 const saving = ref(false);
+const saveError = ref('');
 
 async function siteSave(): Promise<void> {
   saving.value = true;
+  saveError.value = '';
   try {
     const r = await api('/api/sites/update', { method: 'POST', body: buildSaveBody() });
     toast(r.message);
     await load(true);
-  } catch (e) { toastErr(e); }
+  } catch (e: any) {
+    // ошибка должна остаться на экране: тост исчезает, а пользователь
+    // иначе не понимает, почему галочки «вернулись» после перезагрузки
+    saveError.value = (e && e.message) || String(e);
+    toastErr(e);
+  }
   saving.value = false;
 }
 
@@ -129,6 +136,9 @@ watch(() => route.params.id, (v, old) => {
         <div class="tabs sh-tabs">
           <button v-for="t in visibleTabs" :key="t.id" class="tab"
                   :class="{ active: activeTab === t.id }" @click="setTab(t.id)">{{ t.t }}</button>
+        </div>
+        <div v-if="saveError" class="notice err" style="margin:0 0 10px">
+          <b>Настройки не сохранены.</b> {{ saveError }}
         </div>
       </div>
 
