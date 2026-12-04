@@ -81,10 +81,13 @@ const upd = ref<any>(null);
 const updBusy = ref(false);
 let updTimer: ReturnType<typeof setInterval> | null = null;
 
-async function updCheck(silent = false): Promise<void> {
+async function updCheck(silent = false, force = false): Promise<void> {
   if (!silent) updBusy.value = true;
-  try { upd.value = await api('/api/panel/update'); }
-  catch (e) { if (!silent) toastErr(e); }
+  try {
+    // force=1 обходит кеш панели и CDN GitHub: иначе свежий релиз
+    // до 5 минут показывается как «актуально»
+    upd.value = await api('/api/panel/update' + (force ? '?force=1' : ''));
+  } catch (e) { if (!silent) toastErr(e); }
   finally { if (!silent) updBusy.value = false; }
 }
 
@@ -473,7 +476,7 @@ onMounted(() => { load(); updCheck(true); });
                          class="logbox" style="max-height:180px;margin-top:8px">{{ upd.task.log.join('\n') }}</div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
                       <button class="btn" :disabled="updBusy || (upd && upd.task && upd.task.running)"
-                              @click="updCheck()">
+                              @click="updCheck(false, true)">
                         <UiIcon name="refresh" :size="15" /> {{ updBusy ? 'Проверяю…' : 'Проверить обновления' }}
                       </button>
                       <button v-if="upd && upd.update_available" class="btn primary"

@@ -7,8 +7,12 @@ from ..core import panelupdate
 
 @get("/api/panel/update")
 def panel_update_status(handler, qs):
-    """Текущая/последняя версия, доступность обновления, лог задачи."""
-    return panelupdate.status()
+    """Текущая/последняя версия, доступность обновления, лог задачи.
+
+    ?force=1 — обойти 5-минутный кеш проверки (кнопка «Проверить»).
+    """
+    force = (qs.get("force", ["0"])[0] or "").lower() in ("1", "true", "yes")
+    return panelupdate.status(force=force)
 
 
 @post("/api/panel/update/run")

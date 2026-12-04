@@ -61,18 +61,29 @@ def version_newer(a, b):
 
 
 def fetch_latest_version(timeout=8):
-    req = urllib.request.Request(
-        RAW_VERSION, headers={"User-Agent": "HostPanel/" + config.VERSION})
+    # cache-buster + no-cache: raw.githubusercontent.com кеширует VERSION
+    # на несколько минут, из-за чего новая версия «не видна» сразу после
+    # релиза даже при нажатии «Проверить»
+    url = RAW_VERSION + "?t=%d" % int(time.time())
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "HostPanel/" + config.VERSION,
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8").strip()
 
 
-def status():
-    """Текущее состояние: версии, доступность обновления, лог задачи."""
+def status(force=False):
+    """Текущее состояние: версии, доступность обновления, лог задачи.
+
+    force=True — принудительная проверка (кнопка «Проверить»): кеш панели
+    игнорируется, чтобы релиз был виден сразу после публикации.
+    """
     latest, error = "", ""
     running = TASK["running"]
     if not running:  # свежая проверка только когда задача не идёт
-        if _last_check[0] and time.time() - _last_check[0] < 300:
+        if not force and _last_check[0] and \
+                time.time() - _last_check[0] < 300:
             latest = _last_check[1]   # кеш свежее 300 сек — не ходим в сеть
         else:
             try:
