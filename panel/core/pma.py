@@ -62,12 +62,12 @@ def _ensure_pma_config(site):
     перехватывать /pma/, а у unprotected-pma location вообще не создавался.
     """
     info = (site.get("apps") or {}).get("pma")
-    if not info or info.get("config_v", 0) >= 3:
+    if not info or info.get("config_v", 0) >= 4:
         return
     from . import templates
     okc, err = templates.write_site_configs(site)
     if okc:
-        info["config_v"] = 3
+        info["config_v"] = 4
         CTX.store.save()
     else:
         _task_log("phpMyAdmin: конфиг сайта не обновлён: %s" % err)
@@ -169,8 +169,12 @@ def _htpasswd_path(site):
 
 
 def _write_protection(site, password):
-    """Создаёт htpasswd и включает basic auth: nginx — location в конфиге,
-    apache — .htaccess в папке pma (AllowOverride All в шаблоне панели)."""
+    """Создаёт htpasswd и включает basic auth.
+
+    Nginx обслуживает /pma/ напрямую для всех режимов сайта (и apache-
+    режимы тоже), поэтому htpasswd нужен всегда. Для apache дополнительно
+    пишем .htaccess — на случай прямого обращения к Apache.
+    """
     h = _htpasswd_hash(password)
     if not h:
         return "openssl и htpasswd недоступны — не удалось создать пароль"
@@ -180,21 +184,19 @@ def _write_protection(site, password):
         f.write("pma:%s\n" % h)
     os.chmod(path, 0o640)
     run(["chown", "root:www-data", path], as_root=True)
-    if site["webserver"] == "nginx":
-        from . import templates
-        okc, errs = templates.write_site_configs(site)
-        if not okc:
-            return "конфиг nginx не применён: %s" % errs
-        return ""
-    # apache / nginx+apache: защита на уровне .htaccess
-    ht = os.path.join(_docroot(site), "pma", ".htaccess")
-    try:
-        with open(ht, "w", encoding="utf-8") as f:
-            f.write("AuthType Basic\nAuthName \"phpMyAdmin\"\n"
-                    "AuthUserFile %s\nRequire valid-user\n" % path)
-        run(["chown", "www-data:www-data", ht], as_root=True)
-    except OSError as e:
-        return "не удалось записать .htaccess: %s" % e
+    if "apache" in site["webserver"]:
+        ht = os.path.join(_docroot(site), "pma", ".htaccess")
+        try:
+            with open(ht, "w", encoding="utf-8") as f:
+                f.write("AuthType Basic\nAuthName \"phpMyAdmin\"\n"
+                        "AuthUserFile %s\nRequire valid-user\n" % path)
+            run(["chown", "www-data:www-data", ht], as_root=True)
+        except OSError as e:
+            return "не удалось записать .htaccess: %s" % e
+    from . import templates
+    okc, errs = templates.write_site_configs(site)
+    if not okc:
+        return "конфиг веб-сервера не применён: %s" % errs
     return ""
 
 
@@ -275,15 +277,24 @@ def install(site_domain, protect=True, password=""):
                  "{}", "+"], as_root=True)
             _ensure_php_modules(site)
             prot_err = ""
+            cfg_ok = True
             if protect:
                 prot_err = _write_protection(site, pw)
                 if prot_err:
+                    cfg_ok = False
                     _task_log("предупреждение: %s" % prot_err)
+            else:
+                # без basic-auth конфиг всё равно нужно перегенерировать:
+                # nginx должен получить location ^~ /pma/
+                from . import templates
+                cfg_ok, cerr = templates.write_site_configs(site)
+                if not cfg_ok:
+                    _task_log("предупреждение: конфиг не применён: %s" % cerr)
             with STATE_LOCK:
                 site.setdefault("apps", {})["pma"] = {
                     "protected": protect and not prot_err,
                     "user": "pma", "password": pw,
-                    "version": PMA_VERSION, "config_v": 3,
+                    "version": PMA_VERSION, "config_v": 4 if cfg_ok else 3,
                     "ts": utils.now_str()}
                 CTX.store.save()
             ssl = (site.get("ssl") or {}).get("kind", "none")

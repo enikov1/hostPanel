@@ -355,7 +355,11 @@ def _write_site_configs_impl(site, old_domain=None):
         # /pma/ может уйти во фронт-контроллер движка (так и открывался
         # сам сайт вместо phpMyAdmin). Auth — только если включена защита.
         pma_app = (site.get("apps") or {}).get("pma")
-        if pma_app and site.get("php") and site["webserver"] == "nginx":
+        # pma обслуживает nginx напрямую для ВСЕХ режимов с PHP:
+        # у apache/nginx+apache иначе запрос уходил в Apache, а .htaccess
+        # движка (Omro/WordPress) переписывал /pma/ на index.php
+        if pma_app and site.get("php") and site["webserver"] in (
+                "nginx", "apache", "nginx+apache"):
             pma_dir = os.path.join(docroot, "pma")
             if pma_app.get("protected"):
                 extra = PMA_PROTECT_LOC.format(
