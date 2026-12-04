@@ -170,7 +170,8 @@ def overview(handler, qs):
 @get("/api/notifications")
 def notifications_list(handler, qs):
     """Список уведомлений для колокольчика (лёгкий эндпоинт)."""
-    return ok(notifications=CTX.store.data.get("notifications", [])[:20])
+    all_notices = CTX.store.data.get("notifications", [])
+    return ok(notifications=all_notices[:40], total=len(all_notices))
 
 
 @get("/api/panellog")

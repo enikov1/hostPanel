@@ -44,20 +44,41 @@ watch(() => route.path, () => { navOpen.value = false; });
 
 /* ---- колокольчик ---- */
 const unread = ref(0);
+const bellTotal = ref(0);
 const bellOpen = ref(false);
 const bellList = ref<any[]>([]);
+const lastRead = ref(0);
+/* снимок «прочитано до» на момент открытия: строки сохраняют метку
+   «новое», хотя сам счётчик уже обнулён */
+const openedRead = ref(0);
+
+function notifTs(n: any): number {
+  return new Date(String(n && n.ts || '').replace(' ', 'T')).getTime() || 0;
+}
+
+function loadLastRead(): number {
+  let v = 0;
+  try { v = +(localStorage.getItem('hp_last_read') || 0); } catch (e) { v = 0; }
+  // часы сервера/браузера могут разойтись — «будущее» время не считаем
+  if (v > Date.now() + 5 * 60 * 1000) v = 0;
+  return v;
+}
 
 async function refreshBell(): Promise<void> {
   try {
     const d = await api('/api/notifications');
     const list = d.notifications || [];
     bellList.value = list;
-    const last = +(localStorage.getItem('hp_last_read') || 0);
-    unread.value = list.filter((n: any) => {
-      const t = new Date((n.ts || '').replace(' ', 'T')).getTime() || 0;
-      return t > last;
-    }).length;
+    bellTotal.value = Number(d.total != null ? d.total : list.length);
+    lastRead.value = loadLastRead();
+    unread.value = list.filter((n: any) => notifTs(n) > lastRead.value).length;
   } catch (e) { /* сессия могла истечь */ }
+}
+
+function markBellRead(): void {
+  lastRead.value = Date.now();
+  try { localStorage.setItem('hp_last_read', String(lastRead.value)); } catch (e) { /* noop */ }
+  unread.value = 0;
 }
 
 const bellBtn = ref<HTMLElement | null>(null);
@@ -66,9 +87,9 @@ const bellStyle = ref<Record<string, string>>({});
 async function openBell(): Promise<void> {
   if (bellOpen.value) { bellOpen.value = false; return; }
   await refreshBell();
+  openedRead.value = lastRead.value;
   bellOpen.value = true;
-  try { localStorage.setItem('hp_last_read', String(Date.now())); } catch (e) { /* noop */ }
-  unread.value = 0;
+  markBellRead();
   // позиционируем панель от кнопки (fixed без координат уезжал за экран)
   const el = bellBtn.value;
   if (el) {
@@ -81,9 +102,44 @@ async function openBell(): Promise<void> {
   }
 }
 
+/** Куда ведёт уведомление — по ключевым словам текста. */
+function notifLink(n: any): string {
+  const t = String(n && n.text || '').toLowerCase();
+  if (/ssl|сертификат|letsencrypt|acme/.test(t)) return '/certificates';
+  if (/недоступен|живучест|uptime|инцидент/.test(t)) return '/health';
+  if (/баз[аеу]|бд|mysql|mariadb|postgres/.test(t)) return '/databases';
+  if (/почт|ящик|dovecot|postfix|dkim|spf/.test(t)) return '/mail';
+  if (/резерв|бэкап|backup|копия/.test(t)) return '/backups';
+  if (/cron|расписан|планировщик/.test(t)) return '/cron';
+  if (/php|ioncube|geoip|пакет|установ/.test(t)) return '/software';
+  if (/firewall|брандмауэр|fail2ban|блокиров|вход/.test(t)) return '/firewall';
+  if (/обновлен|панел|пароль|2fa|сесси/.test(t)) return '/settings';
+  if (/сайт|домен|поддомен/.test(t)) return '/sites';
+  return '/';
+}
+
+function notifOpen(n: any): void {
+  const to = notifLink(n);
+  markBellRead();
+  bellOpen.value = false;
+  router.push(to);
+}
+
+function isNewNotice(n: any): boolean {
+  return notifTs(n) > openedRead.value;
+}
+
+const newInView = computed(() =>
+  bellList.value.filter((n) => isNewNotice(n)).length);
+
 async function bellClear(): Promise<void> {
   try { await api('/api/notifications/read', { method: 'POST', body: {} }); } catch (e) { /* noop */ }
   bellOpen.value = false;
+  bellList.value = [];
+  bellTotal.value = 0;
+  unread.value = 0;
+  openedRead.value = 0;
+  try { localStorage.removeItem('hp_last_read'); } catch (e) { /* noop */ }
   refreshBell();
 }
 
@@ -202,23 +258,52 @@ onBeforeUnmount(() => {
           <UiIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="17" />
         </button>
         <div class="bell-wrap" style="position:relative">
-          <button ref="bellBtn" class="btn icon" title="Уведомления" @click="openBell">
+          <button ref="bellBtn" class="btn icon"
+                  :title="'Уведомления: ' + bellTotal + ' (новых: ' + unread + ')'"
+                  @click="openBell">
             <UiIcon name="bell" :size="17" />
           </button>
-          <span v-if="unread" class="bell-badge">{{ unread > 9 ? '9+' : unread }}</span>
+          <span v-if="bellTotal" class="bell-badge" :class="{ stale: unread === 0 }">
+            {{ (unread || bellTotal) > 9 ? '9+' : (unread || bellTotal) }}
+          </span>
           <div v-if="bellOpen" class="bell-drop" :style="bellStyle">
-            <div class="bd-h"><b>Уведомления</b>
+            <div class="bd-h">
+              <b>Уведомления</b>
+              <span class="pill" :class="newInView ? 'ok' : 'gray'">{{ bellTotal }}</span>
+              <span v-if="newInView" class="faint" style="font-size:11.5px">
+                новых: {{ newInView }}</span>
               <span style="flex:1"></span>
-              <button class="btn sm" @click="bellClear">Очистить</button>
+              <button class="btn sm icon" title="Обновить список"
+                      @click="refreshBell">
+                <UiIcon name="refresh" :size="14" />
+              </button>
+              <button class="btn sm" title="Удалить все уведомления"
+                      @click="bellClear">
+                <UiIcon name="trash" :size="13" /> Очистить</button>
             </div>
-            <template v-if="bellList.length">
-              <div v-for="(n, i) in bellList.slice(0, 12)" :key="i"
-                   class="bell-item" :class="n.level || 'info'">
-                <span class="faint" style="width:86px;flex-shrink:0">{{ (n.ts || '').slice(5, 16) }}</span>
-                <span>{{ n.text }}</span>
+            <div v-if="bellList.length" class="bell-list">
+              <button v-for="(n, i) in bellList" :key="(n.ts || '') + i"
+                      type="button" class="bell-item"
+                      :class="[n.level || 'info', { unread: isNewNotice(n) }]"
+                      :title="'Открыть: ' + notifLink(n)"
+                      @click="notifOpen(n)">
+                <span class="be-dot"></span>
+                <span class="be-body">
+                  <span class="be-text">{{ n.text }}</span>
+                  <span class="be-meta">{{ (n.ts || '').slice(5, 16) }}
+                    <span v-if="isNewNotice(n)" class="pill ok be-new">новое</span>
+                  </span>
+                </span>
+                <span class="be-go">›</span>
+              </button>
+            </div>
+            <div v-else class="bell-empty">
+              <UiIcon name="bell" :size="22" />
+              <div>Уведомлений пока нет</div>
+              <div class="faint" style="font-size:11.5px">
+                Здесь появятся результаты установок, SSL, бэкапов и события сайтов.
               </div>
-            </template>
-            <div v-else class="empty" style="padding:14px">уведомлений нет</div>
+            </div>
           </div>
         </div>
         <button class="btn" title="Выход" @click="emit('logout')">Выход</button>
@@ -237,10 +322,13 @@ onBeforeUnmount(() => {
   #nav-back.on { display: block; }
 }
 .bell-badge {
-  position: absolute; top: -4px; right: -4px;
-  background: var(--err, #d64545); color: #fff; font-size: 10px;
-  border-radius: 9px; padding: 1px 5px; font-weight: 600;
+  position: absolute; top: -5px; right: -5px; z-index: 2;
+  background: var(--err, #d64545); color: #fff; font-size: 10.5px;
+  font-weight: 700; min-width: 17px; height: 17px; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0 4px; box-shadow: 0 0 0 2px var(--panel);
 }
+.bell-badge.stale { background: var(--muted, #71839e); }
 .gs-wrap { position: relative; }
 .gs-drop {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;
@@ -251,9 +339,53 @@ onBeforeUnmount(() => {
 .gs-item { padding: 9px 12px; cursor: pointer; font-size: 13.5px; }
 .gs-item:hover { background: var(--hover, rgba(0,0,0,.04)); }
 .bell-drop {
-  position: fixed; top: 70px; right: 16px; z-index: 60;
+  position: fixed; top: 70px; right: 16px; z-index: 120;
   background: var(--card, #fff); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: var(--shadow);
-  width: 340px; max-height: 380px; overflow: auto;
+  border-radius: 12px; box-shadow: 0 14px 40px rgba(0,0,0,.28);
+  width: min(420px, 94vw); max-height: min(66vh, 520px);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.bell-drop .bd-h {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  border-bottom: 1px solid var(--border); background: var(--panel);
+  flex-shrink: 0;
+}
+.bell-list { overflow: auto; }
+.bell-item {
+  display: flex; align-items: flex-start; gap: 9px;
+  width: 100%; text-align: left; padding: 10px 12px;
+  background: none; border: 0; border-bottom: 1px solid var(--border);
+  color: var(--text); font: inherit; cursor: pointer; transition: background .12s;
+}
+.bell-item:last-child { border-bottom: none; }
+.bell-item:hover { background: var(--hover); }
+.be-dot {
+  width: 7px; height: 7px; border-radius: 50%; margin-top: 7px;
+  flex-shrink: 0; background: var(--muted);
+}
+.bell-item.ok .be-dot { background: var(--ok); }
+.bell-item.warn .be-dot { background: var(--warn); }
+.bell-item.error .be-dot { background: var(--err); }
+.bell-item.info .be-dot { background: var(--info, #3393ff); }
+.bell-item.unread .be-text { font-weight: 600; }
+.be-body { flex: 1; min-width: 0; }
+.be-text {
+  display: block; font-size: 13px; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.be-meta {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11px; color: var(--faint); margin-top: 4px;
+}
+.be-new { font-size: 9.5px; padding: 0 6px; }
+.be-go {
+  color: var(--faint); font-size: 20px; line-height: 1;
+  opacity: 0; transition: opacity .12s; margin-top: 1px;
+}
+.bell-item:hover .be-go { opacity: 1; }
+.bell-empty {
+  padding: 26px 20px; text-align: center; color: var(--faint);
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  font-size: 13px;
 }
 </style>
