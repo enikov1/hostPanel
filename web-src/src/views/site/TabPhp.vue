@@ -157,6 +157,10 @@ async function stFpmReco(): Promise<void> {
       <label>Версия PHP</label>
       <UiSelect v-model="siteState.f_php"
                 :options="siteState.phpVersions.map(v => ({ value: v, label: 'PHP ' + v }))" />
+      <div class="faint" style="font-size:11.5px;margin-top:4px">
+        В списке — только реально установленные FPM-версии.
+        <router-link to="/software">Установить ещё версию PHP →</router-link>
+      </div>
     </div>
 
     <div class="g-title">Модули PHP (для версии {{ siteState.f_php || '—' }})</div>

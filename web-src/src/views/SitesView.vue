@@ -483,7 +483,12 @@ onBeforeUnmount(() => { unmounted = true; });
     <AppModal :open="pmaViewOpen" :title="'phpMyAdmin — ' + pmaViewDomain" wide
               @close="pmaViewOpen = false">
       <template v-if="pmaView">
+        <div class="notice info">phpMyAdmin установлен в папку <b>/pma</b>
+          выбранного сайта — так он работает на PHP и SSL этого сайта.
+          Если адрес открывает сам сайт, обновите панель до 2.24.6+ и
+          откройте «Сайты»: конфиг и путь pma исправятся автоматически.</div>
         <div class="kv"><b>Адрес</b><span class="mono">{{ pmaView.url }}</span></div>
+        <div v-if="pmaView.path" class="kv"><b>Файлы</b><span class="mono" style="word-break:break-all">{{ pmaView.path }}</span></div>
         <div v-if="pmaView.protected" class="field" style="margin-top:8px">
           <label>Вход в папку (basic auth)</label>
           <CredRow k="логин" :v="String(pmaView.user)" />

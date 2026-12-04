@@ -72,6 +72,18 @@ PMA_PROTECT_LOC = """    # --- HostPanel: защита phpMyAdmin (basic auth) -
     }}
 """
 
+# Без basic-auth, но с явным location: фронт-контроллер сайта (Omro/WordPress)
+# не должен перехватывать /pma/
+PMA_OPEN_LOC = """    # --- HostPanel: phpMyAdmin ---
+    location ^~ /pma/ {{
+        index index.php;
+        location ~ \\.php$ {{
+            include snippets/fastcgi-php.conf;
+            fastcgi_pass unix:/run/php/php{php}-fpm{pool_suffix}.sock;
+        }}
+    }}
+"""
+
 NGINX_PROXY_LOC = """    location / {{
         proxy_pass http://127.0.0.1:{port};
         proxy_http_version 1.1;
@@ -332,14 +344,20 @@ def _write_site_configs_impl(site, old_domain=None):
                 php=site["php"], pool_suffix=_pool_suffix(site))
         else:
             extra = "    # статический сайт"
-        # защита phpMyAdmin (nginx-сайты; apache — через .htaccess)
-        if (site.get("apps") or {}).get("pma", {}).get("protected") and \
-                site.get("php") and site["webserver"] == "nginx":
-            extra = PMA_PROTECT_LOC.format(
-                htpasswd=os.path.join(
-                    config.PMA_HTPASSWD_DIR,
-                    "%s.htpasswd" % pool_name(site["domain"])),
-                php=site["php"], pool_suffix=_pool_suffix(site)) + extra
+        # phpMyAdmin в nginx-сайте: location нужен ВСЕГДА, иначе запрос
+        # /pma/ может уйти во фронт-контроллер движка (так и открывался
+        # сам сайт вместо phpMyAdmin). Auth — только если включена защита.
+        pma_app = (site.get("apps") or {}).get("pma")
+        if pma_app and site.get("php") and site["webserver"] == "nginx":
+            if pma_app.get("protected"):
+                extra = PMA_PROTECT_LOC.format(
+                    htpasswd=os.path.join(
+                        config.PMA_HTPASSWD_DIR,
+                        "%s.htpasswd" % pool_name(site["domain"])),
+                    php=site["php"], pool_suffix=_pool_suffix(site)) + extra
+            else:
+                extra = PMA_OPEN_LOC.format(
+                    php=site["php"], pool_suffix=_pool_suffix(site)) + extra
         # --- сниппеты из «библиотеки» сайта ---
         snip = site.get("snippets") or {}
         snippet_blocks = []

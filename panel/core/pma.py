@@ -51,6 +51,24 @@ def _docroot(site):
     return p
 
 
+def _ensure_pma_config(site):
+    """Перегенерирует конфиг сайта, чтобы появился location /pma/.
+
+    Нужно для установок до 2.24.6: у Omro/WordPress фронт-контроллер мог
+    перехватывать /pma/, а у unprotected-pma location вообще не создавался.
+    """
+    info = (site.get("apps") or {}).get("pma")
+    if not info or info.get("config_v", 0) >= 2:
+        return
+    from . import templates
+    okc, err = templates.write_site_configs(site)
+    if okc:
+        info["config_v"] = 2
+        CTX.store.save()
+    else:
+        _task_log("phpMyAdmin: конфиг сайта не обновлён: %s" % err)
+
+
 def _migrate_legacy_pma(site):
     """Переносит phpMyAdmin из старого <docroot>/pma в <docroot>/public/pma.
 
@@ -82,6 +100,7 @@ def status():
         if not site.get("php"):
             continue
         _migrate_legacy_pma(site)
+        _ensure_pma_config(site)
         info = (site.get("apps") or {}).get("pma") or {}
         installed = os.path.exists(os.path.join(_docroot(site),
                                                 "pma", "index.php"))
@@ -96,6 +115,8 @@ def status():
             row["user"] = info.get("user", "pma")
             row["password"] = info.get("password", "")
             row["version"] = info.get("version", PMA_VERSION)
+            # для диагностики: где именно лежат файлы pma
+            row["path"] = os.path.join(_docroot(site), "pma")
         out.append(row)
     return out
 
@@ -254,7 +275,8 @@ def install(site_domain, protect=True, password=""):
                 site.setdefault("apps", {})["pma"] = {
                     "protected": protect and not prot_err,
                     "user": "pma", "password": pw,
-                    "version": PMA_VERSION, "ts": utils.now_str()}
+                    "version": PMA_VERSION, "config_v": 2,
+                    "ts": utils.now_str()}
                 CTX.store.save()
             ssl = (site.get("ssl") or {}).get("kind", "none")
             url = "%s://%s/pma/" % ("https" if ssl != "none" else "http",

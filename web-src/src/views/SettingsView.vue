@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /* ============ Страница: Настройки (пароль, уведомления, 2FA, диск, миграция) ============ */
 import { reactive, ref, onMounted, onBeforeUnmount } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
@@ -73,8 +74,16 @@ const impReady = ref(false);
 const impReport = ref<string[]>([]);
 const impApplied = ref(false);
 
-/* ---------- табы страницы ---------- */
-const tab = ref<'general' | 'security' | 'notify' | 'maint'>('general');
+/* ---------- табы страницы (с deep-link ?tab=) ---------- */
+type SettingsTab = 'general' | 'security' | 'notify' | 'maint';
+const tab = ref<SettingsTab>('general');
+const route = useRoute();
+const router = useRouter();
+
+function setTab(t: SettingsTab): void {
+  tab.value = t;
+  void router.replace({ path: '/settings', query: { ...route.query, tab: t } });
+}
 
 /* ---------- обновления панели (GitHub) ---------- */
 const upd = ref<any>(null);
@@ -397,22 +406,50 @@ function serverRebootDlg(): void {
     });
 }
 
-onMounted(() => { load(); updCheck(true); });
+onMounted(() => {
+  const q = route.query.tab;
+  if (typeof q === 'string' &&
+      ['general', 'security', 'notify', 'maint'].includes(q)) {
+    tab.value = q as SettingsTab;
+  }
+  load();
+  updCheck(true);
+});
 </script>
 
 <template>
   <div v-table>
     <div class="tabs" style="margin-bottom:12px">
-      <button class="tab" :class="{ active: tab === 'general' }" @click="tab = 'general'">
+      <button class="tab" :class="{ active: tab === 'general' }" @click="setTab('general')">
         <UiIcon name="gear" :size="14" /> Общие</button>
-      <button class="tab" :class="{ active: tab === 'security' }" @click="tab = 'security'">
+      <button class="tab" :class="{ active: tab === 'security' }" @click="setTab('security')">
         <UiIcon name="lock" :size="14" /> Безопасность</button>
-      <button class="tab" :class="{ active: tab === 'notify' }" @click="tab = 'notify'">
+      <button class="tab" :class="{ active: tab === 'notify' }" @click="setTab('notify')">
         <UiIcon name="bell" :size="14" /> Уведомления</button>
-      <button class="tab" :class="{ active: tab === 'maint' }" @click="tab = 'maint'">
+      <button class="tab" :class="{ active: tab === 'maint' }" @click="setTab('maint')">
         <UiIcon name="wrench" :size="14" /> Обслуживание</button>
     </div>
     <div v-show="tab === 'general'">
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-h"><span class="card-t">Быстрый доступ к настройкам</span></div>
+        <div class="row" style="flex-wrap:wrap;gap:8px">
+          <router-link class="btn sm" to="/sites">Сайты</router-link>
+          <router-link class="btn sm" to="/software">Версии PHP</router-link>
+          <router-link class="btn sm" to="/software/settings">Параметры PHP / MySQL</router-link>
+          <router-link class="btn sm" to="/mail">Почта и DNS</router-link>
+          <router-link class="btn sm" to="/backups">Резервные копии</router-link>
+          <router-link class="btn sm" to="/certificates">SSL</router-link>
+          <router-link class="btn sm" to="/cron">Планировщик</router-link>
+          <router-link class="btn sm" to="/firewall">Брандмауэр</router-link>
+          <button class="btn sm" @click="setTab('security')">Пароль и 2FA</button>
+          <button class="btn sm" @click="setTab('notify')">Уведомления</button>
+          <button class="btn sm" @click="setTab('maint')">Обслуживание</button>
+        </div>
+        <div class="faint" style="font-size:11.5px;margin-top:8px">
+          Те же настройки также ищутся в верхнем поиске: начните вводить
+          «пароль», «php», «ssl», «почта» — Enter откроет первый результат.
+        </div>
+      </div>
       <div class="split">
         <div>
                   <div class="card">

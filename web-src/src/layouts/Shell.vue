@@ -187,8 +187,9 @@ onBeforeUnmount(() => {
         </div>
         <div class="tb-spacer"></div>
         <div class="gs-wrap">
-          <input v-model="q" type="text" placeholder="Поиск: сайт, база, раздел…"
+          <input v-model="q" type="text" placeholder="Поиск: сайт, база, настройка…"
                  autocomplete="off" @input="searchGo" @focus="searchGo"
+                 @keydown.enter.prevent="gsItems.length && gsPick(gsItems[0])"
                  @keydown.escape="q = ''; gsOpen = false" @blur="gsHide">
           <div v-if="gsOpen" class="gs-drop">
             <div v-for="(r, i) in gsItems" :key="i" class="gs-item"

@@ -424,6 +424,42 @@ def search(handler, qs):
             results.append({"type": "backup", "title": "копия от %s" %
                             b.get("created", "?"), "page": "backups",
                             "hint": "резервная копия"})
+    # быстрые действия и конкретные настройки — с прямыми ссылками,
+    # чтобы не искать нужный экран по всему меню
+    actions = (
+        ("Сменить пароль панели", "/settings?tab=security",
+         "пароль password сменить безопасность"),
+        ("Двухфакторная аутентификация (2FA)", "/settings?tab=security",
+         "2fa двухфакторная totp код приложение"),
+        ("Уведомления: e-mail и Telegram", "/settings?tab=notify",
+         "уведомления почта telegram smtp события"),
+        ("Обновление панели из GitHub", "/settings?tab=general",
+         "обновление версия update github"),
+        ("Тема и порт панели", "/settings?tab=general",
+         "тема светлая тёмная порт панели"),
+        ("Порты брандмауэра (ufw)", "/firewall",
+         "порты файрвол firewall ufw блокировка ip"),
+        ("Установка и удаление PHP", "/software",
+         "php версии установить удалить sury fpm"),
+        ("Параметры PHP-FPM, MySQL, PHP.ini", "/software/settings",
+         "настройки по php ini fpm mysql конфиг"),
+        ("Почтовые ящики и DNS (SPF/DKIM)", "/mail",
+         "почта ящик домен spf dkim dmarc"),
+        ("Резервные копии: создать/восстановить", "/backups",
+         "бэкап backup резервная копия восстановить"),
+        ("Задания по расписанию (cron)", "/cron",
+         "cron планировщик расписание автобэкап"),
+        ("SSL-сертификаты сайтов", "/certificates",
+         "ssl сертификат https let's encrypt"),
+        ("Файлы сайтов", "/files",
+         "файлы файловый менеджер загрузить"),
+        ("Сайты: создать и настроить", "/sites",
+         "сайты домен создать поддомен"),
+    )
+    for title, path, keys in actions:
+        if q in title.lower() or q in keys:
+            results.append({"type": "action", "title": title,
+                            "path": path, "hint": "настройка"})
     # разделы по названию/описанию
     for pg, title, desc in (
             ("sites", "Сайты", "создание и настройка сайтов"),
@@ -440,4 +476,4 @@ def search(handler, qs):
         if q in title.lower() or q in desc:
             results.append({"type": "page", "title": title, "page": pg,
                             "hint": "раздел"})
-    return ok(results=results[:12])
+    return ok(results=results[:16])
