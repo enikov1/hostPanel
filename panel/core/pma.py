@@ -214,7 +214,11 @@ def install(site_domain, protect=True, password=""):
     docroot = _docroot(site)
     pma_dir = os.path.join(docroot, "pma")
     if os.path.exists(pma_dir):
-        return False, "папка pma уже существует в этом сайте"
+        if os.path.isfile(os.path.join(pma_dir, "index.php")):
+            return False, "phpMyAdmin уже установлен в этом сайте"
+        # недоделанная папка от прошлой неудачной установки — убираем,
+        # иначе повторная установка блокируется навсегда
+        shutil.rmtree(pma_dir, ignore_errors=True)
 
     from .packages import _run_bg
 

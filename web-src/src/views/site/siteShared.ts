@@ -25,6 +25,7 @@ export interface Site {
   disk?: number;
   disk_hist?: { t: string; mb: number }[];
   docroot?: string;
+  web_root?: string;
   fpm?: { pm: string; max_children: number; start_servers: number; min_spare?: number; max_spare?: number };
   perf?: { gzip?: boolean; static_cache?: boolean; hsts?: boolean; http2?: boolean };
   snippets?: { www_redirect?: boolean; admin_path?: string; admin_ip?: string; upload_size?: string };

@@ -72,8 +72,17 @@ function auditPillText(st: string): string {
           <input type="text" :value="siteState.site.domain" disabled>
         </div>
         <div class="field">
-          <label>Корневая папка</label>
+          <label>Папка сайта</label>
           <input type="text" :value="siteState.site.docroot || ''" disabled>
+        </div>
+        <div v-if="siteState.site.web_root && siteState.site.web_root !== siteState.site.docroot"
+             class="field">
+          <label>Веб-корень (его открывает домен)</label>
+          <input type="text" :value="siteState.site.web_root" disabled>
+          <div class="faint" style="font-size:11.5px;margin-top:4px">
+            Движок сайта работает из подпапки public — файлы, доступные по
+            домену, лежат здесь.
+          </div>
         </div>
         <div class="field">
           <label>Веб-сервер</label>

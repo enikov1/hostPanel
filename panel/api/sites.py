@@ -43,6 +43,11 @@ def list_sites(handler, qs):
         d = dict(s)
         d["docroot"] = site_docroot_abs(s) if not CTX.demo \
             else os.path.join(CTX.home, s["docroot"])
+        # фактический корень, который отдаёт nginx (у Omro — public/)
+        web_root = d["docroot"]
+        if s.get("engine_cld"):
+            web_root = os.path.join(web_root, "public")
+        d["web_root"] = web_root
         lp = templates.site_log_paths(s)
         d["log_size"] = 0
         for p in (lp["access"], lp["error"]):
