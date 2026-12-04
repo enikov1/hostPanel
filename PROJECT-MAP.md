@@ -1,4 +1,22 @@
 
+## 27. Итерация 2026-12-04: phpMyAdmin у Omro-сайтов (2.24.3)
+
+- **Симптом**: phpMyAdmin установлен, но `https://сайт/pma/` открывает сам
+  сайт (у kinograt.net).
+- **Причина**: у сайта с движком Omro (`engine_cld`) nginx смотрит в
+  `<docroot>/public`, а `pma._docroot()` брал `<docroot>` — pma попадал
+  вне document root, `/pma/` не находился и запрос уходил в
+  фронт-контроллер движка.
+- **Фикс**: `pma._docroot()` учитывает `engine_cld` (`+ /public`);
+  `_migrate_legacy_pma()` при обращении к статусу/установке/удалению
+  переносит уже установленную папку из старого `<docroot>/pma` в
+  `<docroot>/public/pma` (права www-data сохраняются).
+- URL pma больше не содержит `:8081` для apache-сайтов: публичный порт
+  обслуживает nginx.
+- Если панель ещё 2.23.2, вручную на сервере:
+  `mv /var/www/kinograt.net/public_html/pma /var/www/kinograt.net/public_html/public/pma && chown -R www-data:www-data /var/www/kinograt.net/public_html/public/pma && systemctl reload nginx`
+  (путь подставить свой; для не-Omro сайтов переносить не нужно).
+
 ## 26. Итерация 2026-12-04: проверка обновлений без кеша (2.24.1–2.24.2)
 
 - **Симптом**: после публикации 2.24.0 панель 2.23.2 показывала «В

@@ -31,9 +31,43 @@ def _task_log(line):
     log_line(line)
 
 
-def _docroot(site):
+def _base_docroot(site):
+    """docroot сайта как он записан в state (без поправки на движок)."""
     p = site["docroot"]
     return p if os.path.isabs(p) else os.path.join(CTX.home, p)
+
+
+def _docroot(site):
+    """ФАКТИЧЕСКИЙ корень веб-сайта.
+
+    У движка Omro (cld) nginx смотрит в <docroot>/public, поэтому phpMyAdmin
+    нужно ставить именно туда. Раньше pma ставилась в <docroot>/pma — вне
+    document root: /pma/ не находился и запрос уходил во фронт-контроллер
+    сайта (открывался сам сайт).
+    """
+    p = _base_docroot(site)
+    if site.get("engine_cld"):
+        return os.path.join(p, "public")
+    return p
+
+
+def _migrate_legacy_pma(site):
+    """Переносит phpMyAdmin из старого <docroot>/pma в <docroot>/public/pma.
+
+    Нужен для установок до 2.24.3, иначе уже установленный pma остаётся
+    недоступным по /pma/.
+    """
+    if not site.get("engine_cld"):
+        return
+    old = os.path.join(_base_docroot(site), "pma")
+    new = os.path.join(_docroot(site), "pma")
+    if os.path.isdir(old) and not os.path.isdir(new):
+        try:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            shutil.move(old, new)
+            _task_log("phpMyAdmin: перенесён в public/pma (корень Omro)")
+        except OSError as e:
+            _task_log("phpMyAdmin: не удалось перенести в public/pma: %s" % e)
 
 
 def _gen_password(n=14):
@@ -47,6 +81,7 @@ def status():
     for site in CTX.store.data.get("sites", []):
         if not site.get("php"):
             continue
+        _migrate_legacy_pma(site)
         info = (site.get("apps") or {}).get("pma") or {}
         installed = os.path.exists(os.path.join(_docroot(site),
                                                 "pma", "index.php"))
@@ -54,10 +89,9 @@ def status():
         if installed:
             ssl = (site.get("ssl") or {}).get("kind", "none")
             scheme = "https" if ssl != "none" else "http"
-            # apache-сайты слушают :8081, nginx — :80
-            port = ":8081" if site["webserver"] == "apache" \
-                and ssl == "none" else ""
-            row["url"] = "%s://%s%s/pma/" % (scheme, site["domain"], port)
+            # публичный 80/443 обслуживает nginx для всех типов сайтов
+            # (apache-режимы — через proxy_pass), отдельный порт не нужен
+            row["url"] = "%s://%s/pma/" % (scheme, site["domain"])
             row["protected"] = bool(info.get("protected"))
             row["user"] = info.get("user", "pma")
             row["password"] = info.get("password", "")
@@ -151,6 +185,7 @@ def install(site_domain, protect=True, password=""):
     password = (password or "").strip()
     if protect and password and len(password) < 6:
         return False, "пароль папки короче 6 символов"
+    _migrate_legacy_pma(site)
     docroot = _docroot(site)
     pma_dir = os.path.join(docroot, "pma")
     if os.path.exists(pma_dir):
@@ -222,10 +257,8 @@ def install(site_domain, protect=True, password=""):
                     "version": PMA_VERSION, "ts": utils.now_str()}
                 CTX.store.save()
             ssl = (site.get("ssl") or {}).get("kind", "none")
-            port = ":8081" if site["webserver"] == "apache" \
-                and ssl == "none" else ""
-            url = "%s://%s%s/pma/" % ("https" if ssl != "none" else "http",
-                                      site["domain"], port)
+            url = "%s://%s/pma/" % ("https" if ssl != "none" else "http",
+                                    site["domain"])
             _task_log("готово: %s" % url)
             msg = "phpMyAdmin установлен: %s" % url
             if protect and not prot_err:
@@ -261,6 +294,7 @@ def remove(site_domain):
                  if s["domain"] == site_domain), None)
     if not site:
         return False, "сайт не найден"
+    _migrate_legacy_pma(site)
     pma_dir = os.path.join(_docroot(site), "pma")
     if not os.path.exists(pma_dir):
         return False, "phpMyAdmin в этом сайте не найден"
