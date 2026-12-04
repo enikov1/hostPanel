@@ -211,30 +211,41 @@ def _used_by(kind, arg=""):
     return []
 
 
+def _unit_exists(unit):
+    """Существует ли юнит в systemd.
+
+    `systemctl is-active` для НЕсуществующего юнита тоже печатает
+    «inactive» с кодом 3 — из-за этого каталог считал установленными
+    все версии PHP (юниты php7.4-fpm, php8.0-fpm… отсутствовали, но
+    выглядели «inactive»). LoadState=loaded означает реально установлен.
+    """
+    code, out, _ = run(["systemctl", "show", "-p", "LoadState",
+                        "--value", unit], timeout=10)
+    return code == 0 and out.strip() == "loaded"
+
+
 def item_status(item):
     """Статус одного элемента каталога: installed/active/missing."""
     if CTX.demo:
         return "installed"
-    has_bin = any(have(b) for b in item.get("provide_bins", []))
+    bins = item.get("provide_bins") or []
+    units = item.get("provide_units") or []
+    files = item.get("provide_files") or []
+    has_bin = any(have(b) for b in bins)
     has_unit = False
-    for unit in item.get("provide_units", []):
+    active_unit = False
+    for unit in units:
+        if not _unit_exists(unit):
+            continue
+        has_unit = True
         code, out, _ = run(["systemctl", "is-active", unit], timeout=10)
-        # is-active возвращает 0 даже для "inactive"? нет: inactive = 3,
-        # но юнит существует — считаем установленным по коду 0/3
-        if code in (0, 3) and out.strip() in ("active", "inactive",
-                                              "failed"):
-            has_unit = True
-    has_files = all(os.path.exists(p)
-                    for p in item.get("provide_files", []))
-    state = "missing"
-    if has_bin or has_unit or has_files:
-        state = "installed"
-        for unit in item.get("provide_units", []):
-            code, out, _ = run(["systemctl", "is-active", unit], timeout=10)
-            if code == 0 and out.strip() == "active":
-                state = "active"
-                break
-    return state
+        if code == 0 and out.strip() == "active":
+            active_unit = True
+    # пустой список файлов не должен означать «всё найдено» (all([]) == True)
+    has_files = bool(files) and all(os.path.exists(p) for p in files)
+    if not (has_bin or has_unit or has_files):
+        return "missing"
+    return "active" if active_unit else "installed"
 
 
 def catalog():
