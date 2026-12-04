@@ -425,8 +425,12 @@ def files_save(handler, body):
 @post("/api/files/delete")
 def files_delete(handler, body):
     paths = body.get("paths", [])
-    if not isinstance(paths, list) or len(paths) > 200:
+    if not isinstance(paths, list):
         return err("некорректный список путей")
+    if len(paths) > 500:
+        # UI удаляет пакетами; защита от гигантских запросов
+        return err("слишком много путей за один раз: %d (максимум 500)"
+                   % len(paths))
     errs = []
     for path in paths:
         if not fm_allowed(path):

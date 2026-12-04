@@ -817,35 +817,59 @@ async function chmodDo(): Promise<void> {
 
 /* ================= удаление / скачивание ================= */
 
+const deleteBusy = ref(false);
+
+/** Удаление пакетами: сервер принимает ограниченное число путей за раз,
+ *  поэтому массовое выделение режем на куски и показываем итог. */
+async function deleteBatched(paths: string[]): Promise<void> {
+  if (deleteBusy.value) return;
+  if (!paths.length) return;
+  deleteBusy.value = true;
+  const total = paths.length;
+  let doneCount = 0;
+  const errs: string[] = [];
+  toast('Удаляю объектов: ' + total + '…');
+  for (let i = 0; i < total; i += 100) {
+    const chunk = paths.slice(i, i + 100);
+    try {
+      await api('/api/files/delete', { method: 'POST',
+        body: { paths: chunk } });
+      doneCount += chunk.length;
+    } catch (err: any) {
+      errs.push((err && err.message) || String(err));
+    }
+  }
+  deleteBusy.value = false;
+  if (!errs.length) {
+    toast('удалено объектов: ' + doneCount);
+  } else {
+    const tail = errs.slice(0, 2).join('; ');
+    toast('удалено: ' + doneCount + ' из ' + total +
+          '. Ошибки: ' + tail, 'err');
+  }
+}
+
 function delSelected(): void {
   const items = selItems();
-  if (!items.length) return;
+  if (!items.length || deleteBusy.value) return;
   const names = items.map((e) => baseName(e.name));
   const list = names.slice(0, 5).join(', ') + (names.length > 5 ? ' …' : '');
   const what = names.length === 1 ? '«' + names[0] + '»' : names.length + ' объектов';
   confirmDlg('Удалить', 'Удалить ' + what + ': ' + list + '?', async () => {
-    try {
-      const r = await api('/api/files/delete', { method: 'POST',
-        body: { paths: items.map((e) => full(e)) } });
-      toast(r.message);
-    } catch (err) { toastErr(err); }
+    await deleteBatched(items.map((e) => full(e)));
     // часть объектов могла удалиться до ошибки — список всё равно обновляем
-    finally { reload(); }
+    reload();
   });
 }
 
 /** Удаление по полным путям (контекстное меню дерева). */
 function delPaths(paths: string[], what: string): void {
+  if (deleteBusy.value) return;
   confirmDlg('Удалить', 'Удалить ' + what + '?', async () => {
-    try {
-      const r = await api('/api/files/delete', { method: 'POST', body: { paths } });
-      toast(r.message);
-    } catch (err) { toastErr(err); }
-    finally {
-      const par = parentOf(paths[0]);
-      if (par !== curPathC.value) refreshTreeNode(par);
-      reload();
-    }
+    await deleteBatched(paths);
+    const par = parentOf(paths[0]);
+    if (par !== curPathC.value) refreshTreeNode(par);
+    reload();
   });
 }
 
