@@ -83,7 +83,11 @@ function goServices(): void {
 }
 
 /* ---- данные ---- */
+let inFlight = false;
+
 async function load(first = false): Promise<void> {
+  if (inFlight) return; // медленный ответ не должен наслаиваться на новый
+  inFlight = true;
   try {
     const r = await api('/api/overview');
     d.value = r;
@@ -91,7 +95,7 @@ async function load(first = false): Promise<void> {
     drawChart();
   } catch (e) {
     if (first) toastErr(e); /* поллинг уже идёт — ошибки тихо */
-  }
+  } finally { inFlight = false; }
 }
 
 function drawChart(): void {
@@ -103,6 +107,7 @@ function drawChart(): void {
 async function clearNotices(): Promise<void> {
   try {
     await api('/api/notifications/read', { method: 'POST', body: {} });
+    window.dispatchEvent(new Event('hp-notifications-cleared'));
     await load();
   } catch (e) { toastErr(e); }
 }

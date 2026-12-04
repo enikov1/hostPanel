@@ -47,14 +47,27 @@ def apply(site, action="restart"):
     node = site.get("node") or {}
     if not node.get("enabled"):
         return True, ""
+    # значения попадают в systemd-юнит: перевод строки/пробел в script —
+    # это внедрение директив (например ExecStartPre=)
+    script = str(node.get("script") or "app.js")
+    if not re.match(r"^[A-Za-z0-9_./-]{1,200}$", script) or \
+            ".." in script.split("/"):
+        return False, "некорректный файл запуска Node.js"
+    try:
+        port = int(node.get("port") or 0)
+    except (TypeError, ValueError):
+        return False, "некорректный порт Node.js"
+    if not (1 <= port <= 65535):
+        return False, "некорректный порт Node.js"
     unit = unit_name(site["domain"])
-    cwd = site["docroot"]
+    cwd = str(site["docroot"])
+    if "\n" in cwd or "\r" in cwd:
+        return False, "некорректная папка сайта"
     if not os.path.isabs(cwd):
         cwd = os.path.join(CTX.home, cwd)
     conf = NODE_UNIT_TPL.format(domain=site["domain"], cwd=cwd,
                                 node_bin=bin_path(node.get("version", "20")),
-                                script=node.get("script", "app.js"),
-                                port=node.get("port", 3000))
+                                script=script, port=port)
     if not CTX.demo:
         path = "/etc/systemd/system/%s.service" % unit
         with open(path, "w", encoding="utf-8") as f:

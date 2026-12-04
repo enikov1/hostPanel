@@ -437,8 +437,8 @@ class Handler(BaseHTTPRequestHandler):
         """Выдача CLI-токена: только с 127.0.0.1, логин+пароль (+2FA),
         отдельный лимит попыток, в панели хранится только хеш токена."""
         from .api.cli import _save_creds
-        ip = self.client_address[0]
-        if ip not in auth.CLI_LOOPBACK:
+        ip = self._client_ip()
+        if not auth.cli_request_local(self):
             utils.log("CLI-вход отклонён: не локальный адрес (%s)" % ip)
             return self.send_json(
                 {"ok": False, "error": "CLI-вход доступен только с самого "

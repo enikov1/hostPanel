@@ -111,14 +111,18 @@ export function fillSiteState(s: Site, phpData: { versions: Record<string, strin
 /** Тело для POST /api/sites/update — тот же набор полей, что у siteSave. */
 export function buildSaveBody(): Record<string, unknown> {
   const s = siteState.site as Site;
-  const isNode = s.webserver === 'nginx+node';
+  // исходим из ВЫБРАННОГО веб-сервера, а не старого: иначе при переключении
+  // на Node/статику отправлялись поля от прошлого режима
+  const ws = siteState.f_webserver;
+  const isNode = ws === 'nginx+node';
+  const isStatic = ws === 'static';
   const hasSsl = !!(s.ssl && s.ssl.kind !== 'none');
   return {
     id: s.id,
     www: siteState.f_www,
-    webserver: siteState.f_webserver,
+    webserver: ws,
     enabled: siteState.f_enabled,
-    php: siteState.f_php,
+    php: isStatic ? '' : siteState.f_php,
     php_modules: [...siteState.f_php_modules],
     fpm: {
       pm: siteState.f_fpm.pm,
@@ -159,6 +163,7 @@ export function sslActive(s: Site): boolean {
   return !!(s.ssl && s.ssl.kind !== 'none');
 }
 
-export function openSiteUrl(domain: string): void {
-  if (domain) window.open('http://' + domain, '_blank');
+export function openSiteUrl(domain: string, https = false): void {
+  if (domain) window.open((https ? 'https://' : 'http://') + domain,
+                          '_blank', 'noopener');
 }

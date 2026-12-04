@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /* ============ Вкладка «SSL» карточки сайта (sslBlockHtml, dns, issue/del) ============ */
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
 import { confirmDlg } from '../../lib/confirm';
@@ -35,17 +35,32 @@ async function refreshSite(): Promise<void> {
   try {
     const d = await api('/api/sites');
     const updated = (d.sites || []).find((x: any) => x.id === cur.id);
-    if (updated) siteState.site = updated;
+    if (updated) {
+      siteState.site = updated;
+      // HSTS/HTTP2 в «Основном» зависят от наличия SSL — обновляем флаг
+      siteState.origHasSsl = sslActive(updated);
+    }
   } catch (e) { /* тихо */ }
 }
 
+const sslBusy = ref('');
+const sslError = ref('');
+
 async function sslIssueGo(kind: string): Promise<void> {
+  if (sslBusy.value) return;
   const email = kind === 'letsencrypt' ? (window.prompt('E-mail для уведомлений Let\'s Encrypt (можно пропустить):') || '') : '';
+  sslError.value = '';
+  sslBusy.value = kind;
+  await nextTick();
   try {
     const r = await api('/api/sites/ssl', { method: 'POST', body: { id: s()!.id, kind, email } });
     toast(r.message);
-    refreshSite();
-  } catch (e) { toastErr(e); }
+    await refreshSite();
+  } catch (e: any) {
+    sslError.value = (e && e.message) || String(e);
+    toastErr(e);
+  }
+  sslBusy.value = '';
 }
 
 async function sslIssue(kind: string): Promise<void> {
@@ -68,13 +83,21 @@ async function sslIssue(kind: string): Promise<void> {
 }
 
 function sslDel(): void {
+  if (sslBusy.value) return;
   confirmDlg('Удалить сертификат', 'Сертификат сайта ' + s()!.domain + ' будет удалён.',
     async () => {
+      sslBusy.value = 'delete';
+      sslError.value = '';
+      await nextTick();
       try {
         const r = await api('/api/sites/ssl_delete', { method: 'POST', body: { id: s()!.id } });
         toast(r.message);
-        refreshSite();
-      } catch (e) { toastErr(e); }
+        await refreshSite();
+      } catch (e: any) {
+        sslError.value = (e && e.message) || String(e);
+        toastErr(e);
+      }
+      sslBusy.value = '';
     });
 }
 
@@ -131,6 +154,15 @@ function issuerText(site: Site): string {
 
 <template>
   <div v-if="s()">
+    <div v-if="sslBusy" class="notice info" style="display:flex;align-items:center;gap:10px">
+      <span class="spinner"></span>
+      <span>{{ sslBusy === 'delete'
+        ? 'Удаляю сертификат…'
+        : 'Выпускаю сертификат… Это может занять до минуты: проверка домена и запрос в Let’s Encrypt.' }}</span>
+    </div>
+    <div v-else-if="sslError" class="notice err">
+      <b>Операция с сертификатом не удалась.</b><br>{{ sslError }}
+    </div>
     <!-- SSL не настроен: состояние-приглашение -->
     <template v-if="!sslActive(s()!)">
       <div class="card" style="padding:16px 18px">
@@ -144,9 +176,9 @@ function issuerText(site: Site): string {
           Рекомендуется Let's Encrypt — бесплатный сертификат с автопродлением.</div>
         <div class="faint" style="font-size:12px;margin:-2px 0 10px">Сертификат выпускается для домена<template v-if="s()!.www"> и для www.{{ s()!.domain }}.</template><template v-else> (www отключён — включите галочку «Обслуживать www.домен» во вкладке «Основное», если он нужен).</template></div>
         <div class="row">
-          <button class="btn primary" @click="sslIssue('letsencrypt')">
+          <button class="btn primary" :disabled="!!sslBusy" @click="sslIssue('letsencrypt')">
             <UiIcon name="shield" :size="15" /> Выпустить Let's Encrypt</button>
-          <button class="btn" @click="sslIssue('selfsigned')">
+          <button class="btn" :disabled="!!sslBusy" @click="sslIssue('selfsigned')">
             <UiIcon name="lock" :size="15" /> Самоподписанный</button>
         </div>
       </div>
@@ -169,9 +201,9 @@ function issuerText(site: Site): string {
           </template>
         </div>
         <div class="row" style="margin-top:14px">
-          <button class="btn primary" @click="sslIssue('letsencrypt')">
+          <button class="btn primary" :disabled="!!sslBusy" @click="sslIssue('letsencrypt')">
             <UiIcon name="refresh" :size="15" /> Перевыпустить</button>
-          <button class="btn danger" @click="sslDel()">
+          <button class="btn danger" :disabled="!!sslBusy" @click="sslDel()">
             <UiIcon name="trash" :size="15" /> Удалить сертификат</button>
         </div>
       </div>
@@ -215,11 +247,11 @@ function issuerText(site: Site): string {
           <span class="mono" style="word-break:break-all">{{ arr(dnsFull.a.current) }}</span>
           <b>A (www) <span :class="dnsFull.www.ok ? 'pill ok' : 'pill warn'">{{ dnsFull.www.ok ? 'ок' : 'проверить' }}</span></b>
           <span class="mono" style="word-break:break-all">{{ arr(dnsFull.www.current) }}</span>
-          <b>AAAA (IPv6) <span class="pill ok">ок</span></b>
+          <b>AAAA (IPv6) <span class="pill" :class="(dnsFull.aaaa.current || []).length ? 'ok' : 'gray'">{{ (dnsFull.aaaa.current || []).length ? 'ок' : 'нет' }}</span></b>
           <span class="mono" style="word-break:break-all">{{ arr(dnsFull.aaaa.current) }}</span>
-          <b>MX (почта) <span class="pill ok">ок</span></b>
+          <b>MX (почта) <span class="pill" :class="(dnsFull.mx.current || []).length ? 'ok' : 'warn'">{{ (dnsFull.mx.current || []).length ? 'ок' : 'нет' }}</span></b>
           <span class="mono" style="word-break:break-all">{{ arr(dnsFull.mx.current) }}</span>
-          <b>NS (серверы имён) <span class="pill ok">ок</span></b>
+          <b>NS (серверы имён) <span class="pill" :class="(dnsFull.ns.current || []).length ? 'ok' : 'warn'">{{ (dnsFull.ns.current || []).length ? 'ок' : 'нет' }}</span></b>
           <span class="mono" style="word-break:break-all">{{ arr(dnsFull.ns.current) }}</span>
           <b>SPF <span :class="dnsFull.spf.ok ? 'pill ok' : 'pill warn'">{{ dnsFull.spf.ok ? 'ок' : 'проверить' }}</span></b>
           <span class="mono" style="word-break:break-all">{{ arr(dnsFull.spf.current) }}</span>

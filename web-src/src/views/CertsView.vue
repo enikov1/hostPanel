@@ -100,6 +100,10 @@ function delCert(s: Site): void {
     <div v-if="loading" class="empty">Загрузка…</div>
 
     <template v-else>
+      <div v-if="busy !== null" class="notice info" style="display:flex;align-items:center;gap:10px">
+        <span class="spinner"></span>
+        <span>Выполняю операцию с сертификатом… Выпуск Let’s Encrypt может занять до минуты.</span>
+      </div>
       <div class="toolbar">
         <span class="muted" style="font-size:13px">
           всего сертификатов: <b>{{ withSsl.length }}</b>
@@ -132,13 +136,13 @@ function delCert(s: Site): void {
                 <td>
                   <div class="actions-cell">
                     <template v-if="s.ssl && s.ssl.kind !== 'none'">
-                      <button class="btn sm" :disabled="busy === s.id" @click="reissue(s)">
+                      <button class="btn sm" :disabled="busy !== null" @click="reissue(s)">
                         <UiIcon name="refresh" :size="13" /> Перевыпустить</button>
                       <button class="btn sm icon danger" title="Удалить сертификат"
-                              :disabled="busy === s.id" @click="delCert(s)">
+                              :disabled="busy !== null" @click="delCert(s)">
                         <UiIcon name="trash" :size="13" /></button>
                     </template>
-                    <button v-else class="btn sm primary" :disabled="busy === s.id" @click="issueEmpty(s)">
+                    <button v-else class="btn sm primary" :disabled="busy !== null" @click="issueEmpty(s)">
                       <UiIcon name="plus" :size="13" /> Выпустить</button>
                     <router-link class="btn sm" :to="'/sites/' + s.id + '?tab=ssl'">
                       <UiIcon name="gear" :size="13" /> Настроить</router-link>

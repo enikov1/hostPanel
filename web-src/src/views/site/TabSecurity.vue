@@ -8,6 +8,7 @@ import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref
 import type { PropType, VNode } from 'vue';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
+import { confirmDlg } from '../../lib/confirm';
 import UiIcon from '../../components/UiIcon.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
@@ -199,11 +200,15 @@ function secRemoveGeo(kind: 'allow' | 'deny', c: string): void {
 }
 
 /* Установка GeoIP2 (модуль + база стран) прямо из вкладки */
+const geoInstalling = ref(false);
 async function secGeoInstall(): Promise<void> {
+  if (geoInstalling.value) return;
+  geoInstalling.value = true;
   try {
     const r = await api('/api/software/install', { method: 'POST', body: { name: 'geoip2' } });
     toast(r.message);
   } catch (e) { toastErr(e); }
+  finally { geoInstalling.value = false; }
 }
 
 /* ---------- списки IP ---------- */
@@ -291,7 +296,15 @@ function uaInRules(ua: string): boolean {
 function blockUa(ua: string): void {
   const pat = sanitizeUa(ua);
   if (!pat || sec.ua_rules.some((r) => r.pattern === pat)) return;
-  sec.ua_rules.push({ pattern: pat, note: 'из логов' });
+  // правило матчится подстрокой: «Mozilla/5.0» (семейство из логов) закроет
+  // сайт почти всем браузерам — предупреждаем и требуем подтверждения
+  const broad = /^(mozilla|opera|chrome|safari|edg|firefox)/i.test(pat);
+  confirmDlg('Заблокировать User-Agent?',
+    'Правило «' + pat + '» будет блокировать все запросы, где встречается ' +
+    'эта подстрока.' + (broad
+      ? ' ВНИМАНИЕ: это семейство браузеров — сайт перестанет открываться у большинства посетителей.'
+      : '') + ' Продолжить?',
+    () => { sec.ua_rules.push({ pattern: pat, note: 'из логов' }); }, true);
 }
 
 /* подсказка категории по характерным сигнатурам UA */
@@ -384,9 +397,11 @@ function fmtCount(n: number): string {
 onMounted(() => { load(); });
 
 /* ---------- сохранение (новая схема WAF 2.0) ---------- */
+const secSaving = ref(false);
 async function secSave(): Promise<void> {
   const s = siteState.site;
-  if (!s) return;
+  if (!s || secSaving.value) return;
+  secSaving.value = true;
   const secBody = {
     geo_allow: [...sec.geo_allow],
     geo_deny: [...sec.geo_deny],
@@ -408,6 +423,7 @@ async function secSave(): Promise<void> {
       body: { id: s.id, security: secBody } });
     toast(r.message);
   } catch (e) { toastErr(e); }
+  finally { secSaving.value = false; }
 }
 </script>
 

@@ -5,11 +5,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
+import { confirmDlg } from '../../lib/confirm';
 import UiIcon from '../../components/UiIcon.vue';
 import UiRadio from '../../components/ui/UiRadio.vue';
 import BrandLogo from '../../components/BrandLogo.vue';
 import AppModal from '../../components/AppModal.vue';
-import { siteState, openSiteUrl } from './siteShared';
+import { siteState, openSiteUrl, sslActive } from './siteShared';
 
 const loading = ref(true);
 const installed = ref<Record<string, any>>({});
@@ -61,13 +62,23 @@ function engineLogo(id: string): string {
 async function load(): Promise<void> {
   if (!siteId.value) return;
   try {
-    const d = await api('/api/site/' + siteId.value + '/engine');
+    // Omro (cld) ведёт свою задачу — опрашиваем оба статуса, иначе
+    // установка Omro «исчезала» после первого опроса /engine
+    const [d, c] = await Promise.all([
+      api('/api/site/' + siteId.value + '/engine'),
+      api('/api/site/' + siteId.value + '/cld').catch(() => null),
+    ]);
     installed.value = d.engines || {};
-    // Omro хранится отдельно (core/cld) — мержим для отображения
-    if (d.cld && d.cld.installed_at) installed.value = { ...installed.value, omro: d.cld };
-    running.value = !!d.running;
-    log.value = d.log || [];
-    error.value = d.error || '';
+    if (d.cld && d.cld.installed_at) {
+      installed.value = { ...installed.value, omro: d.cld };
+    }
+    if (c && c.cld && c.cld.installed_at) {
+      installed.value = { ...installed.value, omro: c.cld };
+    }
+    const cldRunning = !!(c && c.running);
+    running.value = cldRunning || !!d.running;
+    log.value = cldRunning ? (c.log || []) : (d.log || []);
+    error.value = (cldRunning ? c.error : d.error) || '';
   } catch (e) { /* тихо */ }
   loading.value = false;
 }
@@ -117,9 +128,21 @@ function toB64(file: File): Promise<string> {
   });
 }
 
-async function doInstall(): Promise<void> {
+function doInstall(): void {
   const id = installEngine.value;
   if (!id || busy.value) return;
+  const already = !!installed.value[id];
+  confirmDlg(already ? 'Переустановить движок' : 'Установить движок',
+    (already
+      ? 'Движок уже установлен. '
+      : '') +
+    'Файлы в корневой папке сайта будут заменены файлами движка. ' +
+    'Продолжить?',
+    () => { void doInstallGo(id); });
+}
+
+async function doInstallGo(id: string): Promise<void> {
+  if (busy.value) return;
   busy.value = true;
   try {
     const body: Record<string, unknown> = {
@@ -147,6 +170,8 @@ async function doInstall(): Promise<void> {
       // собственный движок панели — отдельный модуль (core/cld)
       r = await api('/api/site/' + siteId.value + '/cld/install', {
         method: 'POST', body: { db_mode: dbMode.value,
+          db_name: dbName.value || undefined,
+          db_password: dbMode.value === 'existing' ? dbPassword.value : undefined,
           confirm_overwrite: true } });
     } else {
       body.engine = id;
@@ -199,6 +224,13 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); });
         корневую папку сайта; база данных создаётся автоматически или
         используется существующая. Установленные движки отмечены пилюлей.
       </div>
+      <div v-if="installed.wordpress && installed.wordpress.admin_password"
+           class="notice warn" style="margin-bottom:12px">
+        <b>Вход в WordPress:</b> пользователь
+        <span class="mono">{{ installed.wordpress.admin_user || 'admin' }}</span>,
+        пароль <span class="mono">{{ installed.wordpress.admin_password }}</span>.
+        Сохраните его — панель больше не покажет этот пароль.
+      </div>
 
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
         <div v-for="id in ['omro', 'wordpress', 'joomla', 'drupal', 'dle']"
@@ -217,7 +249,7 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); });
               <UiIcon :name="installed[id] ? 'refresh' : 'down'" :size="13" />
               {{ installed[id] ? 'Переустановить' : 'Установить' }}</button>
             <button v-if="id === 'omro' && installed['omro']" class="btn sm"
-                    @click="openSiteUrl(domain)">
+                    @click="openSiteUrl(domain, siteState.site ? sslActive(siteState.site) : false)">
               <UiIcon name="ext" :size="13" /> Открыть сайт</button>
           </div>
         </div>

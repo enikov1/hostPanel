@@ -29,23 +29,30 @@ const loadErr = ref('');
    иначе можно перезаписать конфиг старым содержимым */
 const editorReady = ref(false);
 
+let confGen = 0;
+
 async function loadConf(): Promise<void> {
   const s = siteState.site;
   if (!s) return;
+  const gen = ++confGen;
+  const want = kind.value;
   loading.value = true;
   loadErr.value = '';
   editorReady.value = false;
   try {
-    const d = await api('/api/site/' + s.id + '/conf?kind=' + kind.value);
+    const d = await api('/api/site/' + s.id + '/conf?kind=' + want);
+    // поздний ответ прошлой вкладки не должен подменить содержимое новой
+    if (gen !== confGen || want !== kind.value) return;
     confPath.value = d.path || '';
     confText.value = d.content || '';
     editorReady.value = true;
   } catch (e: any) {
+    if (gen !== confGen || want !== kind.value) return;
     confPath.value = '';
     confText.value = '';
     loadErr.value = e.message || String(e);
   }
-  loading.value = false;
+  if (gen === confGen) loading.value = false;
 }
 
 watch(kind, loadConf);

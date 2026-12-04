@@ -235,6 +235,16 @@ def read_log(site, kind="access", max_bytes=None, filtr=None, limit=300):
     return lines[-limit:], total
 
 
+def _parse_day(v):
+    """YYYY-MM-DD → datetime; некорректная/пустая дата — None (не 500)."""
+    if not v:
+        return None
+    try:
+        return dt.datetime.strptime(str(v), "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
 def _line_matches(line, kind, f):
     """Фильтр по строке лога (access — по regex, error — по подстрокам)."""
     if f.get("q"):
@@ -251,11 +261,11 @@ def _line_matches(line, kind, f):
             except ValueError:
                 ts = None
             if ts:
-                if f.get("since") and ts < dt.datetime.strptime(
-                        f["since"], "%Y-%m-%d"):
+                since = _parse_day(f.get("since"))
+                until = _parse_day(f.get("until"))
+                if since and ts < since:
                     return False
-                if f.get("until") and ts > dt.datetime.strptime(
-                        f["until"], "%Y-%m-%d"):
+                if until and ts > until:
                     return False
     if kind == "access":
         m = ACCESS_RE.match(line)

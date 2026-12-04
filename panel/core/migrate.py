@@ -95,6 +95,28 @@ def _create_site(row, report):
     docroot = row.get("docroot") or ""
     if docroot and not docroot.startswith(CTX.www_root + "/"):
         docroot = ""
+    # импортируемые fpm/node пишутся в root-конфиги — берём только
+    # известные ключи с допустимыми значениями (иначе KeyError/инъекция)
+    fpm_in = row.get("fpm") if isinstance(row.get("fpm"), dict) else {}
+    fpm = {"pm": fpm_in.get("pm") if fpm_in.get("pm") in
+           ("dynamic", "static", "ondemand") else "dynamic"}
+    for k, default in (("max_children", 10), ("start_servers", 3),
+                       ("min_spare", 2), ("max_spare", 5)):
+        try:
+            v = int(fpm_in.get(k, default))
+        except (TypeError, ValueError):
+            v = default
+        fpm[k] = v if 1 <= v <= 999 else default
+    node_in = row.get("node") if isinstance(row.get("node"), dict) else {}
+    try:
+        nport = int(node_in.get("port", 3000))
+    except (TypeError, ValueError):
+        nport = 3000
+    if not (1 <= nport <= 65535):
+        nport = 3000
+    nscript = str(node_in.get("script") or "app.js")[:200]
+    if any(c in nscript for c in ("\n", "\r", " ", "\t")):
+        nscript = "app.js"
     site = {
         "id": _gen_id(),
         "domain": domain, "enabled": True,
@@ -103,12 +125,10 @@ def _create_site(row, report):
         "docroot": docroot or (CTX.www_root + "/" + domain
                                + "/public_html"),
         "ssl": {"kind": "none", "domains": [], "expires": ""},
-        "fpm": row.get("fpm") or {"pm": "dynamic", "max_children": 10,
-                                  "start_servers": 3, "min_spare": 2,
-                                  "max_spare": 5},
-        "node": row.get("node") or {"enabled": ws == "nginx+node",
-                                    "version": "20", "port": 3000,
-                                    "script": "app.js"},
+        "fpm": fpm,
+        "node": {"enabled": bool(node_in.get("enabled", ws == "nginx+node")),
+                 "version": str(node_in.get("version") or "20")[:10],
+                 "port": nport, "script": nscript},
         "security": default_security(),
         "created": utils.now_str(), "db_id": 0}
     sec = row.get("security") or {}
@@ -147,6 +167,13 @@ def import_data(data):
 
     # -- планировщик -------------------------------------------------------
     from ..core import services
+    # auto_backup_cron попадает прямо в crontab: перевод строки в
+    # импортированном значении = внедрение произвольных root-задач
+    if not services.valid_cron_expr(str(sset.get("auto_backup_cron") or "")):
+        sset["auto_backup_cron"] = "0 3 * * *"
+        if "auto_backup_cron" in applied:
+            report.append("auto_backup_cron: некорректное значение, "
+                          "заменено на 0 3 * * *")
     jobs = data.get("cron")
     if isinstance(jobs, list):
         clean = []

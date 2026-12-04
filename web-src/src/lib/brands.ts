@@ -21,7 +21,7 @@ export const BRANDS: Record<string, string> = {
   pma: 'php',
   joomla: 'joomla',
   drupal: 'drupal',
-  dle: 'archive',
+  wordpress: 'wordpress',
   omro: 'php',
   phpmyadmin: 'php',
   ioncube: 'php',
@@ -43,7 +43,7 @@ export function brandFor(name: string): string | null {
   if (n.startsWith('postfix')) return null;
   if (n.startsWith('dovecot')) return null;
   if (n.startsWith('node')) return 'nodedotjs';
-  if (n === 'dle') return 'archive';
+  if (n === 'dle') return null; // отдельного логотипа нет — feather-иконка
   if (n === 'omro') return 'php';
   if (n.startsWith('certbot')) return 'letsencrypt';
   if (n.startsWith('letsencrypt')) return 'letsencrypt';

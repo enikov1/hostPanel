@@ -103,7 +103,13 @@ def _valid(token):
         s = SESSIONS.get(token)
         if s is None:
             return False
-        s["ts"] = time.time()
+        # срок проверяем на каждом запросе: раньше истёкшие сессии
+        # удалялись только при следующем входе, и токен мог жить вечно
+        now = time.time()
+        if now - s.get("ts", 0) > SESSION_TTL:
+            del SESSIONS[token]
+            return False
+        s["ts"] = now
         return True
 
 
@@ -125,6 +131,8 @@ def login_ok(ip):
 
 def verify(password, creds):
     from ..state import pbkdf2
+    if not isinstance(password, str):
+        return False  # JSON с числом/объектом не должен давать 500
     h = pbkdf2(password, creds["salt"])
     return hmac.compare_digest(h, creds["hash"])
 
@@ -179,10 +187,31 @@ def cli_revoke(creds):
     creds.pop("cli_created", None)
 
 
+def cli_request_local(handler):
+    """Запрос действительно пришёл с самого сервера, а не через nginx.
+
+    Панель слушает 8080, а снаружи доступна через nginx TLS-прокси,
+    который подключается к 127.0.0.1. Поэтому одного client_address
+    недостаточно: у проксированного запроса есть X-Real-IP с реальным
+    внешним адресом — такой запрос локальным не считаем.
+    """
+    try:
+        ip = handler.client_address[0]
+    except (AttributeError, IndexError, TypeError):
+        return False
+    if ip not in CLI_LOOPBACK:
+        return False
+    fwd = (handler.headers.get("X-Real-IP") or "").strip()
+    if fwd:
+        cand = fwd.split(",")[0].strip()
+        return cand in CLI_LOOPBACK
+    return True
+
+
 def cli_valid(token, handler, creds):
     """Токен действителен только с 127.0.0.1 — даже украденный токен
     бесполезен из интернета (панель проверяет адрес подключения)."""
-    if handler.client_address[0] not in CLI_LOOPBACK:
+    if not cli_request_local(handler):
         return False
     stored = creds.get("cli_token") or ""
     if not stored or not token:

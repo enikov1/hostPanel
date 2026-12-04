@@ -107,20 +107,30 @@ def _check_url(url, allowed_host):
 
 
 def _safe_extract_tar(tf, dest):
-    """Распаковка tar.gz с защитой от path traversal и симлинков."""
+    """Распаковка tar.gz: только проверенные обычные файлы/каталоги.
+
+    Раньше проверка пропускала симлинки в цикле, но extractall() затем
+    распаковывал ВЕСЬ архив, включая их (побег за пределы docroot).
+    """
     base = os.path.realpath(dest)
+    members = []
     for member in tf.getmembers():
         if not (member.isfile() or member.isdir()):
-            continue  # симлинки и устройства пропускаем
+            continue  # симлинки и устройства не распаковываем
         target = os.path.realpath(os.path.join(dest, member.name))
         if not target.startswith(base + os.sep):
             raise RuntimeError("подозрительный путь в архиве: " + member.name)
-    tf.extractall(dest)
+        members.append(member)
+    try:
+        tf.extractall(dest, members=members, filter="data")
+    except TypeError:  # Python < 3.12
+        tf.extractall(dest, members=members)
 
 
 def _safe_extract_zip(zf, dest):
-    """Распаковка ZIP с защитой от path traversal и симлинков."""
+    """Распаковка ZIP: только проверенные обычные файлы (без симлинков)."""
     base = os.path.realpath(dest)
+    names = []
     for info in zf.infolist():
         mode = (info.external_attr >> 16) & 0o170000
         if mode == 0o120000:
@@ -128,7 +138,8 @@ def _safe_extract_zip(zf, dest):
         target = os.path.realpath(os.path.join(dest, info.filename))
         if not target.startswith(base + os.sep):
             raise RuntimeError("подозрительный путь в архиве: " + info.filename)
-    zf.extractall(dest)
+        names.append(info.filename)
+    zf.extractall(dest, members=names)
 
 
 def _download_dist(url, host, dest, max_bytes=300 * 1024 * 1024):
@@ -164,14 +175,19 @@ def _new_db(site, body):
 
 
 def install_task(site, engine, body):
-    """Запускает установку движка в фоне. Проверки — в вызывающем коде."""
+    """Запускает установку движка в фоне. Проверки — в вызывающем коде.
+
+    В worker передаём ссылку на site из хранилища (не dict(site)): иначе
+    результат установки записывался в копию, а на сервере сайт оставался
+    «неустановленным».
+    """
     with LOCK:
         if TASK["running"]:
             return False, "установка уже выполняется"
         TASK.update({"running": True, "site_id": site["id"], "log": [],
                      "error": "", "done": False})
     t = threading.Thread(target=_worker,
-                         args=(dict(site), engine, dict(body)), daemon=True)
+                         args=(site, engine, dict(body)), daemon=True)
     t.start()
     return True, "установка движка запущена"
 
@@ -189,9 +205,16 @@ def _worker(site, engine, body):
             db_name, db_user, db_password = _new_db(site, body)
             _log("База данных создана: %s" % db_name)
         else:
-            db_name = str(body.get("db_name"))
-            db_user = str(body.get("db_user") or db_name)
+            from . import db as db_mod
+            db_name = str(body.get("db_name") or "").strip().lower()
+            db_user = str(body.get("db_user") or db_name).strip().lower()
             db_password = str(body.get("db_password") or "")
+            if not db_mod.valid_name(db_name, "mysql"):
+                raise RuntimeError("некорректное имя существующей базы")
+            if db_user and not db_mod.valid_name(db_user, "mysql"):
+                raise RuntimeError("некорректное имя пользователя базы")
+            if not db_password:
+                raise RuntimeError("укажите пароль существующей базы")
 
         meta = {"engine": engine, "db_name": db_name, "db_user": db_user,
                 "db_password": db_password,
@@ -227,18 +250,30 @@ def _docroot_abs(site):
 
 
 def _finish(site, docroot, engine, meta):
-    """Общие завершающие шаги: состояние, права, docroot → public (если движку
-    нужен), перечитывание nginx."""
+    """Общие завершающие шаги: состояние, права, перечитывание nginx."""
     with STATE_LOCK:
-        engines = site.setdefault("engines", {})
+        # сайт могли удалить, пока шла установка — не воскрешаем его
+        cur = CTX.store.find_site(site.get("id"))
+        if not cur:
+            _log("Сайт удалён — результат установки не сохранён")
+            return False
+        engines = cur.setdefault("engines", {})
         engines[engine] = meta
         if engine == "wordpress":
-            site["engine_wp"] = True   # front-controller для nginx
+            cur["engine_wp"] = True   # front-controller для nginx
         CTX.store.save()
     if not CTX.demo:
         run(["chown", "-R", "www-data:www-data", docroot], as_root=True,
             timeout=300)
-        run(["systemctl", "reload", "nginx"], as_root=True, timeout=30)
+        # engine_wp включает front-controller в nginx-конфиге — без
+        # перегенерации «красивые» ссылки WordPress отдавали 404
+        from . import templates
+        okc, errc = templates.write_site_configs(cur)
+        if not okc:
+            _log("Конфиг сайта не применён: %s" % errc)
+        else:
+            run(["systemctl", "reload", "nginx"], as_root=True, timeout=30)
+    return True
 
 
 def _clear_docroot(docroot):
@@ -304,16 +339,26 @@ def _install_wordpress(site, docroot, body, meta, tmp):
     _finish(site, docroot, "wordpress", meta)
 
 
+def _php_str(v):
+    """Строковый литерал PHP: спецсимволы не должны ломать wp-config."""
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 def _write_wp_config(docroot, db_name, db_user, db_password):
     """Генерирует wp-config.php из шаблона с уникальными ключами."""
+    docroot = os.path.realpath(docroot)
+    if not os.path.isdir(docroot):
+        raise RuntimeError("корневая папка сайта не найдена")
     sample = os.path.join(docroot, "wp-config-sample.php")
     conf = os.path.join(docroot, "wp-config.php")
+    if os.path.dirname(sample) != docroot or os.path.dirname(conf) != docroot:
+        raise RuntimeError("некорректный путь wp-config.php")
     if not os.path.isfile(sample):
         raise RuntimeError("wp-config-sample.php не найден в дистрибутиве")
     s = open(sample, encoding="utf-8").read()
-    s = s.replace("database_name_here", db_name)
-    s = s.replace("username_here", db_user)
-    s = s.replace("password_here", db_password)
+    s = s.replace("'database_name_here'", _php_str(db_name))
+    s = s.replace("'username_here'", _php_str(db_user))
+    s = s.replace("'password_here'", _php_str(db_password))
     # заменяем дефолтные значения ключей построчно
     import re as _re
     def _sub_salt(m):
@@ -326,10 +371,45 @@ def _write_wp_config(docroot, db_name, db_user, db_password):
     os.chmod(conf, 0o640)
 
 
+def _wp_safe_url_open(url, host, timeout=60):
+    """https + только доверенный хост + IP без private/loopback.
+
+    Раньше здесь вызывался _safe_url_open из cld.py, которого в этом
+    модуле нет: первая установка WordPress падала с NameError уже после
+    очистки папки сайта.
+    """
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != host:
+        raise RuntimeError("недопустимый источник wp-cli")
+    infos = socket.getaddrinfo(parts.hostname, 443,
+                               proto=socket.IPPROTO_TCP)
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or
+                ip.is_reserved or ip.is_multicast):
+            raise RuntimeError("хост wp-cli резолвится в недопустимый адрес")
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "HostPanel/" + config.VERSION})
+    return opener.open(req, timeout=timeout)
+
+
+def _safe_url_open(url):
+    """Совместимость: wp-cli грузится с фиксированного доверенного хоста."""
+    return _wp_safe_url_open(url, "raw.githubusercontent.com")
+
+
 def _wp_cli(cwd, args):
     """wp-cli: скачивается при первом использовании. True — успех."""
     from ..context import have
-    phar = "/usr/local/bin/wp-cli.phar"
+    # путь фиксирован, но нормализуем и проверяем каталог: никаких
+    # «../» и подмены через симлинки (файл запускается от root)
+    bin_dir = os.path.realpath("/usr/local/bin")
+    phar = os.path.realpath(os.path.join(bin_dir, "wp-cli.phar"))
+    if os.path.dirname(phar) != bin_dir:
+        raise RuntimeError("некорректный путь wp-cli")
     if not os.path.isfile(phar):
         _log("Скачиваю wp-cli…")
         with _safe_url_open("https://raw.githubusercontent.com/wp-cli/"

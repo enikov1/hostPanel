@@ -26,6 +26,12 @@ function enterApp(): void {
 
 function exitToLogin(): void {
   authed.value = false;
+  // иначе locked-модалка принудительной смены пароля оставалась поверх
+  // экрана входа после истечения сессии или выхода
+  showForcePw.value = false;
+  showWizard.value = false;
+  me.ok = false;
+  session.wizard2fa = null;
   router.push('/');
 }
 

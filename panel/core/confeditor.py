@@ -332,14 +332,11 @@ def save_fpm(path, content):
     if errors:
         return False, "; ".join(errors)
     v = php_version_from_path(path)
-    if not CTX.demo and v:
-        # проверяем синтаксис всех пулов реальным бинарником до применения
-        # (бинарник php-fpm8.3, юнит php8.3-fpm)
-        code, _out, err = run(["php-fpm" + v, "-t"], timeout=30)
-        if code != 0:
-            return False, "php-fpm: %s" % (err or "ошибка конфигурации")
-        return _save_and_apply(path, content, ["php%s-fpm" % v])
-    return _save_and_apply(path, content, [])
+    # синтаксис проверяет _save_and_apply уже ПОСЛЕ записи нового файла:
+    # раньше php-fpm -t проверял старый конфиг и правка с ошибкой
+    # сохранялась как успешная
+    return _save_and_apply(path, content,
+                           ["php%s-fpm" % v] if v and not CTX.demo else [])
 
 
 def save_nginx(path, content):
@@ -356,6 +353,21 @@ def save_apache(path, content):
     return _save_and_apply(path, content, ["apache2"])
 
 
+def _rollback_file(path, backup):
+    """Возвращает предыдущую версию файла (или удаляет новый)."""
+    if backup and os.path.exists(backup):
+        shutil.copy2(backup, path)
+        try:
+            os.remove(backup)
+        except OSError:
+            pass
+    else:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _save_and_apply(path, content, services):
     """Сохраняет с бэкапом, проверяет синтаксис, при ошибке откат."""
     backup = None
@@ -367,7 +379,7 @@ def _save_and_apply(path, content, services):
         f.write(content)
     if CTX.demo:
         return True, "демо: конфиг сохранён"
-    # проверка синтаксиса реальными бинарниками
+    # проверка синтаксиса реальными бинарниками — уже с новым файлом
     problems = []
     for svc in services:
         if svc == "nginx":
@@ -378,17 +390,27 @@ def _save_and_apply(path, content, services):
             from .templates import validate_apache
             if not validate_apache():
                 problems.append("apachectl configtest: ошибка")
+        elif svc.startswith("php") and svc.endswith("-fpm"):
+            v = svc[3:-4]
+            binname = "php-fpm" + v
+            if have(binname):
+                code, _o, err = run([binname, "-t"], timeout=30)
+                if code != 0:
+                    problems.append("php-fpm: %s"
+                                    % (err or "ошибка конфигурации")[:300])
     if problems:
-        if backup and os.path.exists(backup):
-            shutil.copy2(backup, path)  # откат
-            os.remove(backup)
-        else:
-            # нового файла не было — битый конфиг нельзя оставлять на диске
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        _rollback_file(path, backup)
         return False, "; ".join(problems) + " — конфиг откачен"
     for svc in services:
-        run(["systemctl", "reload", svc], timeout=30, as_root=True)
+        code, _o, err = run(["systemctl", "reload", svc], timeout=30,
+                            as_root=True)
+        if code != 0:
+            code, _o, err = run(["systemctl", "restart", svc], timeout=90,
+                                as_root=True)
+            if code != 0:
+                # служба не поднялась с новым конфигом — возвращаем старый
+                _rollback_file(path, backup)
+                run(["systemctl", "restart", svc], timeout=90, as_root=True)
+                return False, ("служба %s не поднялась: %s — конфиг откачен"
+                               % (svc, (err or "")[:200]))
     return True, ""

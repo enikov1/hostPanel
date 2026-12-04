@@ -50,6 +50,8 @@ function schedulePoll(): void {
 async function pollSw(): Promise<void> {
   try {
     const d = await api('/api/packages/task');
+    // история операций нужна и при первом открытии страницы
+    taskHistory.value = d;
     if (d.running) {
       wasRunning = true;
       taskRunning.value = d;
@@ -58,14 +60,16 @@ async function pollSw(): Promise<void> {
       taskRunning.value = null;
       if (wasRunning) {
         wasRunning = false;
-        taskHistory.value = d;
         // в старом коде здесь go('software') — перерисовка всей страницы
         loadSoftware();
         loadIoncube();
         appsLoad();
       }
     }
-  } catch (e) { /* тихо */ }
+  } catch (e) {
+    // не теряем опрос из-за одного сетевого сбоя
+    if (wasRunning) schedulePoll();
+  }
 }
 
 function swName(id: string): string {

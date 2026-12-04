@@ -50,7 +50,15 @@ async function loadModules(version: string): Promise<void> {
 /* смена версии PHP — список модулей обновляется, галочки сбрасываются
    (как stPhpChanged в оригинале); сброс — ДО await, чтобы на время
    загрузки не остались отмеченными модули чужой версии */
+let phpWatchFirst = true;
 watch(() => siteState.f_php, async (v) => {
+  if (phpWatchFirst) {
+    // первый запуск при открытии вкладки: НЕ очищаем сохранённые модули —
+    // иначе обычное «Сохранить» записывало пустой список
+    phpWatchFirst = false;
+    await loadModules(v);
+    return;
+  }
   selectedNew.value = [];
   installLog.value = [];
   siteState.f_php_modules = [];
@@ -96,6 +104,7 @@ async function installSelected(): Promise<void> {
   if (!version || !selectedNew.value.length || installing.value) return;
   installing.value = true;
   installLog.value = [];
+  let failed = 0;
   const mods = [...selectedNew.value];
   for (const m of mods) {
     installLog.value.push('php' + version + '-' + m + ' — запускаю установку…');
@@ -104,9 +113,17 @@ async function installSelected(): Promise<void> {
         method: 'POST', body: { version, module: m },
       });
       await pollTask();
+      // проверяем фактическую установку: apt-задача могла упасть, а
+      // «running» всё равно станет false
+      const chk = await api('/api/php/modules?version=' +
+        encodeURIComponent(version)).catch(() => null);
+      if (chk && !(chk.installed || []).includes(m)) {
+        throw new Error('модуль не появился в PHP — смотрите журнал операций');
+      }
       installLog.value.push('php' + version + '-' + m + ' — установлен');
       toast('Модуль php' + version + '-' + m + ' установлен');
     } catch (e: any) {
+      failed++;
       installLog.value.push('php' + version + '-' + m + ' — ОШИБКА: ' +
         (e.message || String(e)).slice(0, 120));
       toastErr(e);
@@ -115,7 +132,9 @@ async function installSelected(): Promise<void> {
   selectedNew.value = [];
   await loadModules(version);
   installing.value = false;
-  toast('Готово. Отметьте модули для сайта и нажмите «Сохранить»');
+  if (failed) toast('Установлено не всё: ошибок — ' + failed +
+    '. Отметьте успешно установленные модули и нажмите «Сохранить»', 'err');
+  else toast('Готово. Отметьте модули для сайта и нажмите «Сохранить»');
 }
 
 /* подбор лимитов FPM под сервер */

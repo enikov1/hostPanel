@@ -19,7 +19,15 @@ def backups_list(handler, qs):
 
 @post("/api/backups/create")
 def backups_create(handler, body):
-    meta = backup.create(body.get("site_ids"), bool(body.get("with_db", True)))
+    site_ids = body.get("site_ids")
+    if site_ids is not None:
+        if not isinstance(site_ids, list):
+            return err("site_ids должен быть списком")
+        try:
+            site_ids = [int(x) for x in site_ids]
+        except (TypeError, ValueError):
+            return err("некорректный site_ids")
+    meta = backup.create(site_ids, bool(body.get("with_db", True)))
     return done("резервная копия создана: %s"
                 % utils.human_size(meta["size"]), {"backup": meta})
 
@@ -588,6 +596,12 @@ def settings_save(handler, body):
         sset["fm_restricted"] = bool(body["fm_restricted"])
     if "expert_mode" in body:
         sset["expert_mode"] = bool(body["expert_mode"])
+    # эти галочки раньше не сохранялись вовсе: UI показывал «сохранено»,
+    # а после перезагрузки значения возвращались к false
+    if "weekly_report_enabled" in body:
+        sset["weekly_report_enabled"] = bool(body["weekly_report_enabled"])
+    if "public_status" in body:
+        sset["public_status"] = bool(body["public_status"])
     if isinstance(body.get("notify"), dict):
         src = body["notify"]
         cur = sset.setdefault("notify", {})
@@ -620,6 +634,14 @@ def settings_save(handler, body):
                        body["notify_events"].items() if k in allowed})
         cur["events"] = merged
         CTX.store.save()
+    # еженедельный отчёт живёт в системном cron — обновляем его сразу,
+    # иначе галочка включалась, а задание не появлялось
+    if "weekly_report_enabled" in body:
+        try:
+            from ..core import services as _svc
+            _svc.cron_write_system(_svc._cron_system_jobs(CTX.store.data))
+        except Exception as e:  # noqa: BLE001
+            utils.log("weekly report cron: %s" % e)
     return done("настройки сохранены")
 
 
@@ -660,7 +682,12 @@ def password_change(handler, body):
             os.remove(pw_file)
         except OSError:
             pass
-    import json as _json
-    with open(store.cred_path, "w", encoding="utf-8") as f:
-        _json.dump(store.creds, f, ensure_ascii=False, indent=2)
+    store._write_json(store.cred_path, store.creds, indent=2)
+    # старые сессии (украденная cookie/токен) больше не должны работать
+    from . import auth as _auth
+    cur = _auth.check_session(handler)
+    with _auth.SESSIONS_LOCK:
+        for tok in list(_auth.SESSIONS):
+            if not cur or tok != cur:
+                del _auth.SESSIONS[tok]
     return done("пароль изменён")

@@ -117,7 +117,7 @@ async function load(): Promise<void> {
   try {
     d = await api('/api/settings');
     const [log, sess, totp] = await Promise.all([
-      api('/api/panellog').then((x) => x.log),
+      api('/api/panellog').then((x) => x.log).catch(() => []),
       api('/api/sessions').catch(() => null),
       api('/api/totp/status').catch(() => null)]);
     panelLog.value = (log || []).map((l: any) => l.ts + '  ' + l.text).join('\n');
@@ -173,25 +173,44 @@ function onThemeChange(): void {
 }
 
 /* ---------- смена пароля администратора ---------- */
+const pwBusy = ref(false);
+const pwError = ref('');
+
 async function changePass(): Promise<void> {
+  if (pwBusy.value) return;
+  pwError.value = '';
+  if (!pwOld.value) { pwError.value = 'Введите текущий пароль'; return; }
+  if (pwNew.value.length < 8) {
+    pwError.value = 'Новый пароль слишком короткий — минимум 8 символов';
+    return;
+  }
+  pwBusy.value = true;
   try {
     await api('/api/password/change', { method: 'POST', body: {
       old: pwOld.value, new: pwNew.value } });
     pwOld.value = '';
     pwNew.value = '';
     session.defaultPw = false;
+    me.must_change_password = false; // чек-лист «Первые шаги» обновится сразу
     toast('Пароль изменён');
-  } catch (e) { toastErr(e); }
+  } catch (e: any) {
+    pwError.value = (e && e.message) || String(e);
+    toastErr(e);
+  }
+  pwBusy.value = false;
 }
 
 /* ---------- уведомления: e-mail и Telegram ---------- */
 async function notifySave(): Promise<void> {
-  const r = await api('/api/settings/save', { method: 'POST', body: { notify: {
-    email: { enabled: ntEmail.enabled, host: ntEmail.host,
-      port: +ntEmail.port || 587, user: ntEmail.user,
-      pass: ntEmail.pass, from: ntEmail.from, to: ntEmail.to },
-    tg: { enabled: ntTg.enabled, token: ntTg.token, chat: ntTg.chat },
-    events: { ...notifyEvents } } } });
+  const r = await api('/api/settings/save', { method: 'POST', body: {
+    notify: {
+      email: { enabled: ntEmail.enabled, host: ntEmail.host,
+        port: +ntEmail.port || 587, user: ntEmail.user,
+        pass: ntEmail.pass, from: ntEmail.from, to: ntEmail.to },
+      tg: { enabled: ntTg.enabled, token: ntTg.token, chat: ntTg.chat } },
+    // события — отдельным ключом: сервер объединяет именно notify_events,
+    // из-за чего галочки «Что отправлять» раньше не сохранялись
+    notify_events: { ...notifyEvents } } });
   toast(r.message);
 }
 
@@ -366,7 +385,7 @@ async function importApply(): Promise<void> {
 /* ---------- перезагрузка сервера ---------- */
 function serverRebootDlg(): void {
   confirmDlg('Перезагрузка сервера',
-    'Действительно перезагрузить <b>весь сервер</b>? Панель и сайты будут недоступны 1–2 минуты.',
+    'Действительно перезагрузить весь сервер? Панель и сайты будут недоступны 1–2 минуты.',
     async () => {
       try {
         const r = await api('/api/system/reboot', { method: 'POST', body: { confirm: 'reboot' } });
@@ -473,14 +492,17 @@ onMounted(() => { load(); updCheck(true); });
     <div v-show="tab === 'security'">
               <div class="card">
                 <div class="card-h"><span class="card-t">Смена пароля администратора</span></div>
-                <form class="modal-form" @submit.prevent>
+                <form class="modal-form" @submit.prevent="changePass()">
+                  <div v-if="pwError" class="notice err" style="margin-bottom:10px">{{ pwError }}</div>
                   <div class="field">
                     <label>Текущий пароль</label>
                     <input v-model="pwOld" type="password" autocomplete="current-password">
                   </div>
                   <PwField v-model="pwNew" label="Новый пароль"
                            hint="Минимум 8 символов. Нажмите кнопку генерации — надёжный пароль создастся сам, скопируйте его." />
-                  <button class="btn primary" style="margin-top:10px" @click="changePass()">Сменить пароль</button>
+                  <button class="btn primary" style="margin-top:10px" type="submit" :disabled="pwBusy">
+                    <span v-if="pwBusy" class="spinner" style="margin-right:6px"></span>
+                    {{ pwBusy ? 'Меняю пароль…' : 'Сменить пароль' }}</button>
                 </form>
               </div>
               <div class="card">

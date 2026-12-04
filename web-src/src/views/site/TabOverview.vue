@@ -9,7 +9,7 @@ import { toast, toastErr } from '../../lib/toast';
 import UiIcon from '../../components/UiIcon.vue';
 import AppModal from '../../components/AppModal.vue';
 import WizardSubdomain from './WizardSubdomain.vue';
-import { siteState, openSiteUrl, WEBSERVERS } from './siteShared';
+import { siteState, openSiteUrl, sslActive, WEBSERVERS } from './siteShared';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 
@@ -83,7 +83,7 @@ function auditPillText(st: string): string {
         <div class="row" style="flex-wrap:wrap;gap:8px;padding-top:4px">
           <button class="btn" @click="router.push({ path: '/files', query: { path: siteState.site.docroot || '' } })">
             <UiIcon name="folder" :size="15" /> Файлы сайта</button>
-          <button class="btn" @click="openSiteUrl(siteState.site.domain)">
+          <button class="btn" @click="openSiteUrl(siteState.site.domain, sslActive(siteState.site))">
             <UiIcon name="ext" :size="15" /> Открыть сайт</button>
         </div>
         <div class="faint" style="font-size:11.5px;margin-top:8px">

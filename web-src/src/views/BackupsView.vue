@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /* ============ Страница «Резервные копии» (старый id 'backups') ============ */
 import { ref, onMounted } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { api, downloadFile } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
@@ -13,6 +14,8 @@ interface Backup { id: string; created: string; size: number; sites?: string[]; 
 
 const loading = ref(true);
 const backups = ref<Backup[]>([]);
+const route = useRoute();
+const router = useRouter();
 
 async function load(): Promise<void> {
   try {
@@ -25,7 +28,14 @@ async function load(): Promise<void> {
   loading.value = false;
 }
 
-onMounted(() => { void load(); });
+onMounted(() => {
+  void load();
+  // ссылка с «Обзора»: /backups?create=1 должна сразу открыть диалог
+  if (route.query.create === '1') {
+    createBackupDlg();
+    void router.replace({ path: '/backups' });
+  }
+});
 
 /* ---------- создание копии ---------- */
 const crtDlg = ref(false);
@@ -44,21 +54,30 @@ async function createBackup(): Promise<void> {
     toast('Создаётся резервная копия…');
     const r = await api('/api/backups/create', { method: 'POST', body: { with_db: crtWithDb.value } });
     crtDlg.value = false;
-    toast((r.message || 'готово') + ' (' + fmtSize(r.backup && r.backup.size) + ')');
+    // сервер уже пишет размер в message — второй раз не добавляем
+    toast(r.message || 'готово');
     void load();
   } catch (e) { toastErr(e); }
   creating.value = false;
 }
 
 /* ---------- восстановление ---------- */
+const restoring = ref('');
+
 function restoreBackup(b: Backup): void {
+  if (restoring.value) return;
   confirmDlg('Восстановление',
-    'Файлы сайтов будут заменены содержимым копии от ' + fmtDate(b.created) + '. Продолжить?',
+    'Файлы сайтов будут заменены содержимым копии от ' + fmtDate(b.created) +
+    '. Это может занять несколько минут. Продолжить?',
     async () => {
+      if (restoring.value) return;
+      restoring.value = b.id;
       try {
         const r = await api('/api/backups/restore', { method: 'POST', body: { id: b.id } });
         toast(r.message || 'готово');
+        void load();
       } catch (e) { toastErr(e); }
+      finally { restoring.value = ''; }
     });
 }
 
@@ -75,9 +94,11 @@ function delBackup(b: Backup): void {
 }
 
 /* ---------- скачивание ---------- */
-function dlBackup(b: Backup): void {
-  void downloadFile('/api/backup/download?id=' + encodeURIComponent(b.id),
-    'backup_' + b.id + '.tar.gz');
+async function dlBackup(b: Backup): Promise<void> {
+  try {
+    await downloadFile('/api/backup/download?id=' + encodeURIComponent(b.id),
+      'backup_' + b.id + '.tar.gz');
+  } catch (e) { toastErr(e); }
 }
 </script>
 
@@ -108,9 +129,11 @@ function dlBackup(b: Backup): void {
                   <div class="actions-cell">
                     <button class="btn sm" title="Скачать копию" @click="dlBackup(b)">
                       <UiIcon name="down" :size="13" /></button>
-                    <button class="btn sm" @click="restoreBackup(b)">
-                      <UiIcon name="refresh" :size="13" /> Восстановить</button>
-                    <button class="btn sm icon danger" title="Удалить копию" @click="delBackup(b)">
+                    <button class="btn sm" :disabled="!!restoring" @click="restoreBackup(b)">
+                      <span v-if="restoring === b.id" class="spinner" style="width:12px;height:12px"></span>
+                      <UiIcon v-else name="refresh" :size="13" /> {{ restoring === b.id ? 'Восстанавливаю…' : 'Восстановить' }}</button>
+                    <button class="btn sm icon danger" title="Удалить копию"
+                            :disabled="!!restoring" @click="delBackup(b)">
                       <UiIcon name="trash" :size="13" /></button>
                   </div>
                 </td>

@@ -167,6 +167,7 @@ def install(site_domain, protect=True, password=""):
     def job():
         pw = password or _gen_password()
         tmp = tempfile.mkdtemp(prefix="pma-")
+        success = False
         try:
             e = _download(os.path.join(tmp, "pma.tar.gz"))
             if e:
@@ -176,8 +177,12 @@ def install(site_domain, protect=True, password=""):
             os.makedirs(pma_dir)
             _task_log("распаковка…")
             with tarfile.open(os.path.join(tmp, "pma.tar.gz")) as tf:
-                tf.extractall(pma_dir, members=_safe_members(tf),
-                              filter="data")
+                members = _safe_members(tf)
+                try:
+                    tf.extractall(pma_dir, members=members, filter="data")
+                except TypeError:
+                    # Python < 3.12 (Debian 12) без параметра filter
+                    tf.extractall(pma_dir, members=members)
             # в архиве один корневой каталог phpMyAdmin-x.y.z/
             entries = os.listdir(pma_dir)
             if len(entries) == 1 and os.path.isdir(
@@ -226,7 +231,12 @@ def install(site_domain, protect=True, password=""):
             if protect and not prot_err:
                 msg += " (закрыт паролем — доступы в разделе ПО)"
             CTX.store.notify(msg, "ok")
+            success = True
         finally:
+            if not success:
+                # неудачная распаковка не должна блокировать повторную
+                # установку навсегда: убираем недоделанную папку
+                shutil.rmtree(pma_dir, ignore_errors=True)
             shutil.rmtree(tmp, ignore_errors=True)
 
     return _run_bg("pma-install", job)

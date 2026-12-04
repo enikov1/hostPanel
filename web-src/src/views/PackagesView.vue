@@ -56,19 +56,22 @@ const taskRunning = ref<{ kind: string; log: string[] } | null>(null);
 const taskHistory = ref<TaskHistItem[]>([]);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Опрос фоновой задачи пакетного менеджера. */
+/** Опрос фоновой задачи пакетного менеджера (один таймер, без цепочек). */
 async function pkgTaskPoll(): Promise<void> {
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   try {
     const d = await api('/api/packages/task');
+    taskHistory.value = d.history || [];
     if (d.running) {
       taskRunning.value = { kind: d.kind, log: d.log || [] };
-      taskHistory.value = d.history || [];
       pollTimer = setTimeout(pkgTaskPoll, 2000);
     } else {
       taskRunning.value = null;
-      taskHistory.value = d.history || [];
     }
-  } catch (e) { /* экран уже открыт — тихо */ }
+  } catch (e) {
+    // временный сбой сети не должен навсегда оставлять «Выполняется…»
+    if (taskRunning.value) pollTimer = setTimeout(pkgTaskPoll, 5000);
+  }
 }
 
 function stopPoll(): void {
@@ -79,12 +82,17 @@ onMounted(() => { load(); pkgTaskPoll(); });
 onBeforeUnmount(stopPoll);
 
 /* ---- обновление индексов и выборочное обновление ---- */
+const pkgAction = ref(false);
+
 async function aptUpdate(): Promise<void> {
+  if (pkgAction.value) return;
+  pkgAction.value = true;
   try {
     const r = await api('/api/packages/update_index', { method: 'POST', body: {} });
     toast(r.message);
     pkgTaskPoll();
   } catch (e) { toastErr(e); }
+  finally { pkgAction.value = false; }
 }
 
 function toggleKind(kind: string, on: boolean): void {
@@ -99,11 +107,14 @@ function upgradeKind(kind: string): void {
   if (!names.length) { toast('ничего не выбрано', 'warn'); return; }
   confirmDlg('Обновить пакеты', 'Обновить ' + names.length + ' пакет(ов) ' + kind + '?',
     async () => {
+      if (pkgAction.value) return;
+      pkgAction.value = true;
       try {
         const r = await api('/api/packages/upgrade', { method: 'POST', body: { names } });
         toast(r.message);
         pkgTaskPoll();
       } catch (e) { toastErr(e); }
+      finally { pkgAction.value = false; }
     });
 }
 

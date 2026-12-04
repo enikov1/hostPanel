@@ -25,7 +25,9 @@ const route = useRoute();
 const router = useRouter();
 
 const loaded = ref(false);
+const loadErr = ref('');
 const sites = ref<Site[]>([]);
+const busySite = ref(0);
 
 const roots = computed<Site[]>(() => sites.value.filter((s) => !s.parent));
 const subsCount = computed(() => sites.value.filter((s) => s.parent).length);
@@ -42,10 +44,12 @@ async function load(): Promise<void> {
       api('/api/sites'),
       api('/api/apps').then((x: any) => x.apps || []).catch(() => [])]);
     d = res[0]; apps = res[1];
-  } catch (e) {
+  } catch (e: any) {
+    loadErr.value = (e && e.message) || String(e);
     if (!loaded.value) toastErr(e);
     return;
   }
+  loadErr.value = '';
   pmaApps.value = apps || [];
   sites.value = d.sites || [];
   loaded.value = true;
@@ -117,12 +121,16 @@ function toggleSite(id: number): void {
   const detail = stop
     ? 'Сайт ' + s.domain + ' перестанет отвечать на запросы: посетители увидят заглушку «Сайт отключён». Файлы и настройки сохранятся.'
     : 'Сайт ' + s.domain + ' начнёт обслуживать запросы.';
+  if (busySite.value) return;
   confirmDlg(what, detail + ' Продолжить?', async () => {
+    if (busySite.value) return;
+    busySite.value = id;
     try {
       const r = await api('/api/sites/toggle', { method: 'POST', body: { id } });
       toast(r.message);
-      load();
+      await load();
     } catch (e) { toastErr(e); }
+    finally { busySite.value = 0; }
   }, false);
 }
 
@@ -141,14 +149,18 @@ async function backupSite(id: number, domain: string): Promise<void> {
 }
 
 function delSite(id: number, domain: string): void {
+  if (busySite.value) return;
   confirmDlg('Удалить сайт',
     'Сайт ' + domain + ', его конфиги и поддомены будут удалены. Файлы в папке сайта останутся. Продолжить?',
     async () => {
+      if (busySite.value) return;
+      busySite.value = id;
       try {
         const r = await api('/api/sites/delete', { method: 'POST', body: { id, delete_files: false } });
         toast(r.message);
-        load();
+        await load();
       } catch (e) { toastErr(e); }
+      finally { busySite.value = 0; }
     });
 }
 
@@ -160,11 +172,18 @@ const pmaInstOpen = ref(false);
 const pmaInstDomain = ref('');
 const pmaProtect = ref(true);
 const pmaPass = ref('');
+const pmaInstalling = ref(false);
 
 let unmounted = false;
 
 function pmaOf(domain: string): any | null {
   return pmaApps.value.find((a: any) => a.domain === domain) || null;
+}
+
+/** Установлен ли pma именно в этот сайт (строка статуса есть у всех PHP-сайтов). */
+function pmaInstalled(domain: string): boolean {
+  const a = pmaOf(domain);
+  return !!(a && a.installed);
 }
 
 function pmaSiteDlg(domain: string): void {
@@ -188,24 +207,39 @@ function pmaSiteOpen(domain: string): void {
 }
 
 async function pmaSiteInstall(): Promise<void> {
+  if (pmaInstalling.value) return;
+  pmaInstalling.value = true;
+  const domain = pmaInstDomain.value;
   try {
     const r = await api('/api/apps/install', { method: 'POST',
-      body: { app: 'pma', site: pmaInstDomain.value, protect: pmaProtect.value, password: pmaPass.value } });
+      body: { app: 'pma', site: domain, protect: pmaProtect.value, password: pmaPass.value } });
     pmaInstOpen.value = false;
     toast(r.message);
-    pmaSiteWait();
+    pmaSiteWait(domain);
   } catch (e) { toastErr(e); }
+  finally { pmaInstalling.value = false; }
 }
 
-async function pmaSiteWait(): Promise<void> {
+async function pmaSiteWait(domain: string): Promise<void> {
+  let installed = false;
   for (let i = 0; i < 180; i++) {
     await new Promise((r) => setTimeout(r, 2000));
     if (unmounted) return;
-    try { const t = await api('/api/apps'); if (!t.running) break; }
-    catch (e) { return; }
+    try {
+      const t = await api('/api/apps');
+      if (t.running) continue;
+      installed = (t.apps || []).some((a: any) =>
+        a.domain === domain && a.installed);
+      break;
+    } catch (e) { return; }
   }
   if (unmounted) return;
-  toast('phpMyAdmin готов — кнопка «phpMyAdmin» у сайта покажет адрес и доступы');
+  if (installed) {
+    toast('phpMyAdmin готов — кнопка «phpMyAdmin» у сайта покажет адрес и доступы');
+  } else {
+    toast('phpMyAdmin не установился. Откройте «Пакеты и обновления» — ' +
+          'там журнал операции и причина ошибки.', 'err');
+  }
   load();
 }
 
@@ -271,7 +305,11 @@ onBeforeUnmount(() => { unmounted = true; });
 
 <template>
   <div v-table>
-    <div v-if="!loaded" class="empty">Загрузка…</div>
+    <div v-if="loadErr && !loaded" class="notice err">
+      Не удалось загрузить сайты: {{ loadErr }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
+    <div v-else-if="!loaded" class="empty">Загрузка…</div>
 
     <!-- нет ни одного сайта -->
     <div v-else-if="!sites.length" class="card" style="text-align:center;padding:54px 20px">
@@ -341,9 +379,9 @@ onBeforeUnmount(() => { unmounted = true; });
                       <router-link class="btn sm" :to="'/sites/' + s.id" title="Настройки сайта">
                         <UiIcon name="gear" :size="14" /> Настройки</router-link>
                       <button v-if="s.php" class="btn sm"
-                              :title="pmaOf(s.domain) ? 'phpMyAdmin установлен — открыть в новом окне' : 'Установить phpMyAdmin в папку /pma этого сайта'"
+                              :title="pmaInstalled(s.domain) ? 'phpMyAdmin установлен — открыть в новом окне' : 'Установить phpMyAdmin в папку /pma этого сайта'"
                               @click="pmaSiteDlg(s.domain)">
-                        <UiIcon :name="pmaOf(s.domain) ? 'ext' : 'down'" :size="14" /> phpMyAdmin</button>
+                        <UiIcon :name="pmaInstalled(s.domain) ? 'ext' : 'down'" :size="14" /> phpMyAdmin</button>
                       <button class="btn sm icon" :class="{ warn: backingUp === s.id }"
                               :disabled="backingUp !== null"
                               :title="'Сделать резервную копию сайта ' + s.domain"
@@ -393,9 +431,9 @@ onBeforeUnmount(() => { unmounted = true; });
                               @click="toggleSite(ch.id)">
                         <UiIcon :name="ch.enabled ? 'pause' : 'play'" :size="14" /></button>
                       <button v-if="ch.php" class="btn sm"
-                              :title="pmaOf(ch.domain) ? 'phpMyAdmin установлен — открыть в новом окне' : 'Установить phpMyAdmin в папку /pma этого сайта'"
+                              :title="pmaInstalled(ch.domain) ? 'phpMyAdmin установлен — открыть в новом окне' : 'Установить phpMyAdmin в папку /pma этого сайта'"
                               @click="pmaSiteDlg(ch.domain)">
-                        <UiIcon :name="pmaOf(ch.domain) ? 'ext' : 'down'" :size="14" /> phpMyAdmin</button>
+                        <UiIcon :name="pmaInstalled(ch.domain) ? 'ext' : 'down'" :size="14" /> phpMyAdmin</button>
                       <button class="btn sm icon danger" title="Удалить" @click="delSite(ch.id, ch.domain)">
                         <UiIcon name="trash" :size="14" /></button>
                     </div>
@@ -465,7 +503,7 @@ onBeforeUnmount(() => { unmounted = true; });
 
     <!-- phpMyAdmin: установка в сайт -->
     <AppModal :open="pmaInstOpen" :title="'Установить phpMyAdmin — ' + pmaInstDomain" wide
-              @close="pmaInstOpen = false">
+              :locked="pmaInstalling" @close="pmaInstOpen = false">
       <div class="notice info">phpMyAdmin — веб-интерфейс для работы с базами данных.
         Скачивается с официального сайта и ставится в папку <b>/pma</b> этого сайта.</div>
       <UiCheckbox v-model="pmaProtect" style="margin:6px 0 4px">
@@ -477,9 +515,9 @@ onBeforeUnmount(() => { unmounted = true; });
       <div class="notice info">Внутри phpMyAdmin входите пользователем базы —
         реквизиты есть в разделе «Базы данных».</div>
       <template #footer>
-        <button class="btn primary" @click="pmaSiteInstall()">
-          <UiIcon name="down" :size="15" /> Установить</button>
-        <button class="btn" @click="pmaInstOpen = false">Отмена</button>
+        <button class="btn primary" :disabled="pmaInstalling" @click="pmaSiteInstall()">
+          <UiIcon name="down" :size="15" /> {{ pmaInstalling ? 'Запускаем…' : 'Установить' }}</button>
+        <button class="btn" :disabled="pmaInstalling" @click="pmaInstOpen = false">Отмена</button>
       </template>
     </AppModal>
   </div>

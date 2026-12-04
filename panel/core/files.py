@@ -168,8 +168,12 @@ def copy(src, dest_dir):
     """Копирование файла/папки в другую папку."""
     base = os.path.basename(src.rstrip("/"))
     dest = os.path.join(dest_dir, base)
+    real_src = os.path.realpath(src)
     real_dest = os.path.realpath(dest_dir)
-    if os.path.realpath(src).startswith(real_dest + os.sep) and             os.path.isdir(src):
+    # нельзя копировать папку в саму себя или в своего потомка: copytree
+    # в этом случае рекурсивно копирует создаваемое дерево до ENAMETOOLONG
+    if os.path.isdir(real_src) and \
+            (real_dest == real_src or real_dest.startswith(real_src + os.sep)):
         return False, "нельзя копировать папку внутрь самой себя"
     if os.path.exists(dest):
         return False, "в папке уже есть объект с именем " + base
@@ -213,9 +217,21 @@ def extract(path):
                 z.extractall(dest)
         else:
             with tarfile.open(full, "r:*") as t:
-                members = [m for m in t.getmembers()
-                           if not os.path.isabs(m.name) and
-                           ".." not in m.name]
+                base_dest = os.path.realpath(dest)
+                members = []
+                for m in t.getmembers():
+                    if not (m.isfile() or m.isdir()):
+                        continue  # симлинки/устройства не распаковываем
+                    if os.path.isabs(m.name) or ".." in m.name:
+                        raise ValueError("небезопасное имя в архиве: %s"
+                                         % m.name)
+                    target = os.path.realpath(
+                        os.path.join(dest, m.name))
+                    if not (target == base_dest or
+                            target.startswith(base_dest + os.sep)):
+                        raise ValueError("небезопасное имя в архиве: %s"
+                                         % m.name)
+                    members.append(m)
                 try:
                     # filter="data" режет симлинки/ devices/ absolute-пути
                     t.extractall(dest, members=members, filter="data")

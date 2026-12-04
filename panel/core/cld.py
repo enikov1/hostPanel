@@ -158,19 +158,34 @@ def _worker(site, db_name, db_user, db_password, admin_token):
             ["bash", script], cwd=tmp_real, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, errors="replace")
-        _log_stream(proc)
+        # читаем журнал в отдельном потоке: раньше _log_stream() блокировал
+        # worker до конца процесса, и timeout на proc.wait() никогда не
+        # срабатывал — зависший установщик держал задачу «running» вечно
+        reader = threading.Thread(target=_log_stream, args=(proc,),
+                                  daemon=True)
+        reader.start()
         try:
             code = proc.wait(timeout=CLD_TIMEOUT)
         except subprocess.TimeoutExpired:
             proc.kill()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
             raise RuntimeError("установка не уложилась в 30 минут — "
                                "процесс остановлен")
+        reader.join(timeout=5)
         if code != 0:
             raise RuntimeError("install.sh завершился с кодом %d" % code)
         _log("Установщик завершился успешно")
 
         # состояние движка на сайте + права как после создания сайта
         with STATE_LOCK:
+            # сайт могли удалить, пока шла установка — не воскрешаем vhost
+            cur = CTX.store.find_site(site.get("id"))
+            if not cur:
+                raise RuntimeError("сайт удалён — установка отменена")
+            site = cur
             site["engine_cld"] = True
             site["cld"] = {
                 "engine": "omro", "version": "main",

@@ -10,14 +10,23 @@ import UiCheckbox from '../../components/ui/UiCheckbox.vue';
 import { siteState } from './siteShared';
 
 /* действия над приложением: restart | npm */
+const nodeBusy = ref('');
+const nodeErr = ref('');
+
 async function nodeAct(action: string): Promise<void> {
   const s = siteState.site;
-  if (!s) return;
+  if (!s || nodeBusy.value) return;
+  nodeBusy.value = action;
+  nodeErr.value = '';
   const call = action === 'npm' ? '/api/sites/npm' : '/api/sites/node';
   try {
     const r = await api(call, { method: 'POST', body: { id: s.id, action } });
     toast(r.message);
-  } catch (e) { toastErr(e); }
+  } catch (e: any) {
+    nodeErr.value = (e && e.message) || String(e);
+    toastErr(e);
+  }
+  nodeBusy.value = '';
 }
 
 /* журнал приложения Node.js */
@@ -58,10 +67,15 @@ async function nodeLogsDlg(): Promise<void> {
           <input v-model="siteState.f_node.script" type="text">
         </div>
       </div>
+      <div v-if="nodeBusy" class="notice info" style="display:flex;align-items:center;gap:10px">
+        <span class="spinner"></span>
+        <span>{{ nodeBusy === 'npm' ? 'Выполняю npm install — это может занять несколько минут…' : 'Перезапускаю приложение…' }}</span>
+      </div>
+      <div v-else-if="nodeErr" class="notice err">{{ nodeErr }}</div>
       <div class="row">
-        <button class="btn" @click="nodeAct('restart')">
+        <button class="btn" :disabled="!!nodeBusy" @click="nodeAct('restart')">
           <UiIcon name="refresh" :size="15" /> Перезапустить</button>
-        <button class="btn" @click="nodeAct('npm')">
+        <button class="btn" :disabled="!!nodeBusy" @click="nodeAct('npm')">
           <UiIcon name="down" :size="15" /> npm install</button>
         <button class="btn" @click="nodeLogsDlg()">
           <UiIcon name="file" :size="15" /> Журнал приложения</button>

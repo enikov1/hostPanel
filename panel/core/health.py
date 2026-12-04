@@ -8,7 +8,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from ..context import CTX, STATE_LOCK, run
+from ..context import CTX, STATE_LOCK, run, have
 from .. import utils
 
 # замер места не чаще, чем раз в 6 часов; храним 90 точек (~3 недели)
@@ -17,8 +17,11 @@ DISK_KEEP = 90
 
 
 def _health_data(domain):
-    return CTX.store.data.setdefault("health", {}).setdefault(
-        domain, {"checks": [], "incidents": []})
+    # STATE_LOCK: health-поток и HTTP-потоки иначе могут одновременно
+    # менять вложенные словари, а save() в это время сериализует state
+    with STATE_LOCK:
+        return CTX.store.data.setdefault("health", {}).setdefault(
+            domain, {"checks": [], "incidents": []})
 
 
 def snapshot_disk(site):

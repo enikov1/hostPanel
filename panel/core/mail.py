@@ -142,11 +142,30 @@ def _master_cf_submission():
         f.write("\n" + block)
 
 
+def _dovecot_version():
+    """(major, minor) Dovecot или (2, 3) если версию узнать не удалось."""
+    code, out, _ = run(["dovecot", "--version"], timeout=15)
+    m = re.search(r"(\d+)\.(\d+)", out or "")
+    if code != 0 or not m:
+        return (2, 3)
+    return (int(m.group(1)), int(m.group(2)))
+
+
 def _dovecot_conf():
-    # Синтаксис Dovecot 2.4: имя секции = драйвер, параметры — именованные
-    # настройки. userdb passwd-file берёт home/uid/gid из /etc/dovecot/users
-    # (формат passwd), mail_path = %{home} — оттуда же.
-    return """# HostPanel: виртуальные почтовые ящики в /var/vmail
+    ver = _dovecot_version()
+    common = """
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
+""" % {}
+    if ver >= (2, 4):
+        # Синтаксис Dovecot 2.4: имя секции = драйвер, параметры —
+        # именованные настройки. mail_path = %{home} — из /etc/dovecot/users.
+        return """# HostPanel: виртуальные почтовые ящики в /var/vmail
 # (перечитывается последним, переопределяет значения из 10-*.conf;
 # в Dovecot 2.4 INBOX по умолчанию ищется в /var/mail (mbox) —
 # без переопределения mail_inbox_path SELECT INBOX падает с EACCES)
@@ -165,15 +184,24 @@ userdb passwd-file {
   auth_username_format = %%{user}
   passwd_file_path = /etc/dovecot/users
 }
+""" % {"vmail": VMAIL_USER, "uid": _vmail_uid()} + common
+    # Dovecot 2.3 (Debian 12, Ubuntu 22.04/24.04): старый синтаксис,
+    # новые ключи 2.4 (mail_driver/mail_path/passwd_file_path) там
+    # неизвестны и роняют запуск службы
+    return """# HostPanel: виртуальные почтовые ящики в /var/vmail (Dovecot 2.3)
+mail_location = maildir:%%h
+mail_privileged_group = %(vmail)s
+first_valid_uid = %(uid)s
 
-service auth {
-  unix_listener /var/spool/postfix/private/auth {
-    mode = 0660
-    user = postfix
-    group = postfix
-  }
+passdb {
+  driver = passwd-file
+  args = scheme=SHA512-CRYPT username_format=%%u /etc/dovecot/users
 }
-""" % {"vmail": VMAIL_USER, "uid": _vmail_uid()}
+userdb {
+  driver = passwd-file
+  args = username_format=%%u /etc/dovecot/users
+}
+""" % {"vmail": VMAIL_USER, "uid": _vmail_uid()} + common
 
 
 def _ensure_infra():
@@ -221,15 +249,24 @@ def _ensure_infra():
 
 
 def _reload_services(restart_dovecot=False):
+    """Перечитывает службы; возвращает (ok, error) — ошибки не глотаем."""
+    errs = []
     if have("dovecot"):
-        if restart_dovecot:
-            run(["systemctl", "restart", "dovecot"], as_root=True,
-                timeout=60)
+        action = "restart" if restart_dovecot else "reload"
+        code, _o, err = run(["systemctl", action, "dovecot"],
+                            as_root=True, timeout=60)
+        if code != 0:
+            errs.append("dovecot %s: %s" % (action, (err or "")[:150]))
         else:
-            run(["systemctl", "reload", "dovecot"], as_root=True,
-                timeout=60)
+            code, out, _e = run(["systemctl", "is-active", "dovecot"],
+                                timeout=15)
+            if out.strip() != "active":
+                errs.append("dovecot не запущен после %s" % action)
     if have("postconf"):
-        run(["postfix", "reload"], as_root=True, timeout=60)
+        code, _o, err = run(["postfix", "reload"], as_root=True, timeout=60)
+        if code != 0:
+            errs.append("postfix reload: %s" % (err or "")[:150])
+    return (not errs, "; ".join(errs))
 
 
 # ------------------------------------------------------------------ домены --

@@ -9,7 +9,7 @@ const sqlHist = moduleRef<string[]>([]);
 <script setup lang="ts">
 /* ============ Страница «Базы данных» (старый id 'dbs') ============ */
 import { ref, computed, onMounted, nextTick } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { api, apiForm, downloadFile } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
@@ -26,6 +26,7 @@ import UiSelect from '../components/ui/UiSelect.vue';
 import UiRadio from '../components/ui/UiRadio.vue';
 
 const router = useRouter();
+const route = useRoute();
 
 interface DbEngine { id: string; name: string; available: boolean }
 interface DbRow { name: string; engine?: string; user?: string; tables?: number; size_bytes?: number }
@@ -73,7 +74,14 @@ async function load(): Promise<void> {
   loading.value = false;
 }
 
-onMounted(() => { void load(); });
+onMounted(async () => {
+  await load();
+  // «Создать базу» с Обзора приходит как /databases?create=1
+  if (route.query.create === '1') {
+    dbCreateDlg();
+    void router.replace({ path: '/databases' });
+  }
+});
 
 /* ---------- создание базы ---------- */
 const crtDlg = ref(false);
@@ -166,7 +174,10 @@ const pwNew = ref('');
 const pwDoneDlg = ref(false);
 const pwDone = ref<{ name: string; user: string; pass: string } | null>(null);
 
+let pwGen = 0;
+
 async function dbPassDlg(name: string, engine?: string): Promise<void> {
+  const gen = ++pwGen;
   pwEngine.value = engine || 'mysql';
   pwName.value = name;
   let users: string[] = [];
@@ -174,6 +185,7 @@ async function dbPassDlg(name: string, engine?: string): Promise<void> {
     users = (await api('/api/db/users?name=' + encodeURIComponent(name) +
       '&engine=' + encodeURIComponent(pwEngine.value))).users || [];
   } catch (e) { /* тихо — как в исходнике */ }
+  if (gen !== pwGen) return; // пользователь уже открыл пароль другой базы
   if (!users.length) users = [name.replace(/[^\w]/g, '').slice(0, 14) + '_u'];
   pwUsers.value = users;
   pwUser.value = users[0];
@@ -203,20 +215,35 @@ const sqlText = ref('');
 const sqlHistSel = ref('');
 const sqlOut = ref<{ kind: 'busy' | 'ok' | 'err'; info?: string;
   columns?: string[]; rows?: unknown[][] } | null>(null);
-let sqlConfirmed = false;
+/** SQL без ведущих комментариев — для проверки опасных операций:
+ *  «-- x\nDROP TABLE» раньше проходил мимо подтверждения. */
+function sqlHead(s: string): string {
+  let t = s;
+  for (;;) {
+    const n = t.replace(/^\s*(?:--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)/, '');
+    if (n === t) return t.trim();
+    t = n;
+  }
+}
+
+let sqlDlgGen = 0;
 
 async function dbSqlDlg(db?: string, engine?: string): Promise<void> {
+  const gen = ++sqlDlgGen;
   if (!engine && !db) {
     engine = (avail.value[0] || ({} as DbEngine)).id || 'mysql';
   }
   let all: DbRow[] = [];
   try { all = (await api('/api/db')).dbs || []; } catch (e) { /* тихо */ }
+  if (gen !== sqlDlgGen) return; // открыли консоль для другой базы
   if (db && !engine) {
     const row = all.find((x) => x.name === db);
     engine = row ? (row.engine || 'mysql') : 'mysql';
   }
   let list: DbRow[] = engine ? all.filter((x) => (x.engine || 'mysql') === engine) : all;
-  if (db) list = [{ name: db, engine: engine || 'mysql' } as DbRow].concat(list);
+  if (db && !list.some((x) => x.name === db)) {
+    list = [{ name: db, engine: engine || 'mysql' } as DbRow].concat(list);
+  }
   if (!list.length) { toastErr(new Error('базы данных не найдены')); return; }
   if (!engine) engine = list[0].engine || 'mysql';
   sqlEngine.value = engine;
@@ -243,16 +270,7 @@ function sqlKey(e: KeyboardEvent): void {
   }
 }
 
-async function dbSqlRun(): Promise<void> {
-  const db = sqlDb.value;
-  const sql = sqlText.value.trim();
-  if (!sql) { toast('пустой запрос', 'warn'); return; }
-  if (/^\s*(DROP|TRUNCATE|DELETE|UPDATE|ALTER|RENAME)\b/i.test(sql) && !sqlConfirmed) {
-    confirmDlg('Опасная операция',
-      'Запрос «' + sql.slice(0, 80) + '» изменяет или удаляет данные. Выполнить?',
-      () => { sqlConfirmed = true; void dbSqlRun(); setTimeout(() => { sqlConfirmed = false; }, 500); });
-    return;
-  }
+async function dbSqlExec(db: string, sql: string): Promise<void> {
   sqlOut.value = { kind: 'busy' };
   try {
     const r = await api('/api/db/query',
@@ -266,6 +284,29 @@ async function dbSqlRun(): Promise<void> {
   } catch (e: any) {
     sqlOut.value = { kind: 'err', info: e.message || String(e) };
   }
+}
+
+async function dbSqlRun(): Promise<void> {
+  if (sqlOut.value && sqlOut.value.kind === 'busy') return; // нет двойного запуска
+  const db = sqlDb.value;
+  const sql = sqlText.value.trim();
+  if (!sql) { toast('пустой запрос', 'warn'); return; }
+  if (/^(DROP|TRUNCATE|DELETE|UPDATE|ALTER|RENAME)\b/i.test(sqlHead(sql))) {
+    confirmDlg('Опасная операция',
+      'Запрос «' + sql.slice(0, 80) + '» изменяет или удаляет данные. Выполнить?',
+      () => { void dbSqlExec(db, sql); });
+    return;
+  }
+  await dbSqlExec(db, sql);
+}
+
+/* ---------- экспорт дампа ---------- */
+async function dbExport(row: DbRow): Promise<void> {
+  try {
+    await downloadFile('/api/db/export?name=' + encodeURIComponent(row.name) +
+      '&engine=' + encodeURIComponent(row.engine || 'mysql'),
+      row.name + '.sql');
+  } catch (e) { toastErr(e); }
 }
 
 /* ---------- удаление базы ---------- */
@@ -354,8 +395,7 @@ function dbDel(name: string, engine: string): void {
                 <td>
                   <div class="actions-cell">
                     <button class="btn sm" title="Скачать дамп базы (.sql)"
-                            @click="downloadFile('/api/db/export?name=' + encodeURIComponent(db.name) +
-                              '&engine=' + encodeURIComponent(db.engine || 'mysql'), db.name + '.sql')">
+                            @click="dbExport(db)">
                       <UiIcon name="down" :size="14" /> Экспорт</button>
                     <button class="btn sm" title="Загрузить SQL-файл в базу"
                             @click="dbImportDlg(db.name, db.engine || 'mysql')">
@@ -547,8 +587,8 @@ function dbDel(name: string, engine: string): void {
         <div v-else-if="sqlOut && sqlOut.kind === 'err'" class="notice err">{{ sqlOut.info }}</div>
       </div>
       <template #footer>
-        <button class="btn primary" @click="dbSqlRun()">
-          <UiIcon name="check" :size="15" /> Выполнить</button>
+        <button class="btn primary" :disabled="sqlOut?.kind === 'busy'" @click="dbSqlRun()">
+          <UiIcon name="check" :size="15" /> {{ sqlOut?.kind === 'busy' ? 'Выполняю…' : 'Выполнить' }}</button>
         <button class="btn" @click="sqlDlg = false">Закрыть</button>
       </template>
     </AppModal>

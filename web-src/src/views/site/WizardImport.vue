@@ -11,7 +11,9 @@ const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: []; imported: [] }>();
 
 const dom = ref('');
-const clean = ref(true);
+// по умолчанию НЕ удаляем существующие файлы: импорт с clean=true
+// заменял содержимое папки сайта без дополнительного подтверждения
+const clean = ref(false);
 const db = ref('');
 const out = ref('');
 const busy = ref(false);
@@ -20,7 +22,7 @@ const sqlEl = ref<HTMLInputElement | null>(null);
 
 watch(() => props.open, (v) => {
   if (v) {
-    dom.value = ''; clean.value = true; db.value = '';
+    dom.value = ''; clean.value = false; db.value = '';
     out.value = ''; busy.value = false;
     if (zipEl.value) zipEl.value.value = '';
     if (sqlEl.value) sqlEl.value.value = '';
@@ -31,13 +33,17 @@ async function go(): Promise<void> {
   const zip = zipEl.value && zipEl.value.files ? zipEl.value.files[0] : null;
   if (!dom.value.trim()) { toast('Укажите домен', 'warn'); return; }
   if (!zip) { toast('Прикрепите zip-архив', 'warn'); return; }
+  const sql = sqlEl.value && sqlEl.value.files ? sqlEl.value.files[0] : null;
+  if (sql && !db.value.trim()) {
+    out.value = 'err:Укажите базу для дампа — без её имени дамп не импортируется';
+    return;
+  }
   out.value = '';
   busy.value = true;
   const fd = new FormData();
   fd.append('domain', dom.value.trim());
   fd.append('clean', clean.value ? '1' : '0');
   fd.append('file', zip);
-  const sql = sqlEl.value && sqlEl.value.files ? sqlEl.value.files[0] : null;
   if (sql) {
     fd.append('sql', sql);
     fd.append('db_name', db.value.trim());
@@ -57,7 +63,8 @@ async function go(): Promise<void> {
 </script>
 
 <template>
-  <AppModal :open="open" title="Импорт сайта архивом" wide @close="emit('close')">
+  <AppModal :open="open" title="Импорт сайта архивом" wide
+            :locked="busy" @close="emit('close')">
     <div class="notice info">Переезд с другого хостинга: загрузите zip с файлами сайта
       и при необходимости дамп базы (.sql / .sql.gz / .zip). Файлы распакуются в папку сайта,
       дамп импортируется в указанную базу. Если сайта ещё нет — создадим автоматически.</div>

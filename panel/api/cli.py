@@ -25,12 +25,8 @@ RESET_NONCE_TTL = 120  # сек — код живёт 2 минуты и сгор
 
 
 def _save_creds():
-    with open(CTX.store.cred_path, "w", encoding="utf-8") as f:
-        json.dump(CTX.store.creds, f, ensure_ascii=False, indent=2)
-    try:
-        os.chmod(CTX.store.cred_path, 0o600)
-    except OSError:
-        pass
+    # атомарно + 0600: обрыв записи не должен оставлять битый admin.json
+    CTX.store._write_json(CTX.store.cred_path, CTX.store.creds, indent=2)
 
 
 def reset_nonce_ok(handler):
@@ -39,7 +35,7 @@ def reset_nonce_ok(handler):
     попытке — код работает один раз; просроченный (2 мин) не принимается.
     Создать файл может только root (/opt/hostpanel принадлежит root),
     поэтому это не лазейка, а штатный аварийный вход из консоли."""
-    if handler.client_address[0] not in auth.CLI_LOOPBACK:
+    if not auth.cli_request_local(handler):
         return False
     got = handler.headers.get("X-Reset-Auth", "")
     want = ""

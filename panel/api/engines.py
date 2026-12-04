@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Маршруты каталога движков: список, установка, статус/журнал."""
 from .router import get, post, ok, err
-from ..context import CTX
+from ..context import CTX, STATE_LOCK
 from ..core import engines as engines_mod
 
 
@@ -50,6 +50,11 @@ def engine_install(handler, body, sid):
         return err("для движка нужен PHP — выберите версию во вкладке "
                    "«PHP и FPM»")
 
+    # установка очищает корневую папку сайта — без явного подтверждения
+    # нельзя (API мог вызвать кто угодно с валидной сессией)
+    if not body.get("confirm_overwrite"):
+        return err("подтвердите, что файлы в корневой папке могут быть "
+                   "перезаписаны движком")
     # повторная установка уже установленного движка — только с confirm
     if (site.get("engines") or {}).get(engine) and \
             not body.get("confirm_reinstall"):
@@ -58,6 +63,19 @@ def engine_install(handler, body, sid):
     # DLE: дистрибутив должен быть загружен пользователем
     if engine == "dle" and not body.get("dist_b64"):
         return err("загрузите ZIP-дистрибутив DLE")
+
+    if CTX.demo:
+        # демо не качает дистрибутивы и не трогает demo_www: просто
+        # отмечаем движок установленным
+        from .. import utils
+        with STATE_LOCK:
+            site.setdefault("engines", {})[engine] = {
+                "engine": engine, "installed_at": utils.now_str(),
+                "demo": True}
+            if engine == "wordpress":
+                site["engine_wp"] = True
+            CTX.store.save()
+        return ok(message="демо: установка %s имитирована" % engine)
 
     okc, msg = engines_mod.install_task(site, engine, dict(body))
     if not okc:

@@ -281,6 +281,8 @@ def _postgresql_values():
 
 
 def _postgresql_apply(vals):
+    if CTX.demo:
+        return []  # демо не должно трогать реальный /etc/postgresql
     ver = _postgresql_version()
     if not ver:
         return []
@@ -423,8 +425,20 @@ def _fail2ban_values():
         return d
     for key in d:
         v = _cfg_get(conf, key, "")
-        if v:
-            d[key] = int(v) if isinstance(d[key], int) else v
+        if not v:
+            continue
+        if not isinstance(d[key], int):
+            d[key] = v
+            continue
+        try:
+            d[key] = int(v)
+        except (TypeError, ValueError):
+            # fail2ban принимает 10m/1h/1d — переводим в секунды;
+            # раньше int("1h") ронял всю страницу «Настройки ПО»
+            m = re.match(r"^(\d+)\s*([smhdw])$", str(v).strip().lower())
+            mul = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+            if m:
+                d[key] = int(m.group(1)) * mul[m.group(2)]
     return d
 
 
@@ -964,8 +978,9 @@ def save_file(entry_id, name, content):
         return False, "файл слишком большой"
     if CTX.demo:
         return True, "демо: конфиг сохранён (на диске ничего не менялось)"
+    existed = os.path.exists(f["path"])
     backup = _ts_backup(e["id"], f["path"])
-    if os.path.exists(f["path"]):
+    if existed:
         shutil.copy2(f["path"], f["path"] + ".hp-bak")
     d = os.path.dirname(f["path"])
     if d:
@@ -978,8 +993,14 @@ def save_file(entry_id, name, content):
     vfn = _validators()[f.get("kind", "none") or "none"]
     okc, err = vfn(f["path"])
     if not okc:
-        if os.path.exists(f["path"] + ".hp-bak"):
+        if existed and os.path.exists(f["path"] + ".hp-bak"):
             shutil.copy2(f["path"] + ".hp-bak", f["path"])
+        elif not existed:
+            # файла до правки не было — не оставляем невалидный новый
+            try:
+                os.remove(f["path"])
+            except OSError:
+                pass
         return False, "%s — конфиг откачен, ничего не изменилось" % err
     if e["units"]:
         reloaded = True
@@ -993,6 +1014,13 @@ def save_file(entry_id, name, content):
             if not reloaded:
                 if backup:
                     shutil.copy2(backup, f["path"])
+                elif existed and os.path.exists(f["path"] + ".hp-bak"):
+                    shutil.copy2(f["path"] + ".hp-bak", f["path"])
+                elif not existed:
+                    try:
+                        os.remove(f["path"])
+                    except OSError:
+                        pass
                 run(["systemctl", "restart", unit], as_root=True,
                     timeout=90)
                 return False, ("служба %s не поднялась — конфиг откачен"
@@ -1044,11 +1072,31 @@ def restore_backup(entry_id, name, backup_file):
         return False, "копия не найдена"
     if CTX.demo:
         return True, "демо: конфиг восстановлен из копии"
+    prev = f["path"] + ".hp-before-restore"
+    existed = os.path.exists(f["path"])
+    if existed:
+        shutil.copy2(f["path"], prev)
     shutil.copy2(src, f["path"])
     vfn = _validators()[f.get("kind", "none") or "none"]
     okc, err = vfn(f["path"])
     if not okc:
+        # не оставляем невалидный конфиг вместо рабочего
+        if existed and os.path.exists(prev):
+            shutil.copy2(prev, f["path"])
+        elif not existed:
+            try:
+                os.remove(f["path"])
+            except OSError:
+                pass
+        try:
+            os.remove(prev)
+        except OSError:
+            pass
         return False, "восстановленный конфиг не проходит проверку: %s" % err
+    try:
+        os.remove(prev)
+    except OSError:
+        pass
     for unit in e["units"]:
         run(["systemctl", "reload", unit], as_root=True, timeout=30)
     CTX.store.log_action("Настройки ПО «%s»: %s восстановлен из копии %s"

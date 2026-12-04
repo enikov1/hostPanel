@@ -3,7 +3,7 @@
    колокольчиком уведомлений, темой и выходом. */
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { NAV, navVisible } from '../router';
+import { NAV, navVisible, navPath } from '../router';
 import { me } from '../stores';
 import { api } from '../api/client';
 import { toggleTheme, currentTheme } from '../lib/theme';
@@ -116,7 +116,8 @@ function gsPick(r: any): void {
   q.value = '';
   gsOpen.value = false;
   if (r.type === 'site') router.push('/sites/' + r.site_id);
-  else router.push(r.path || ('/' + r.page).replace('//', '/'));
+  else if (r.path) router.push(r.path);
+  else router.push(navPath(String(r.page || '')));
 }
 
 function gsHide(): void { setTimeout(() => { gsOpen.value = false; }, 150); }
@@ -131,14 +132,18 @@ function clickOutside(e: MouseEvent): void {
 
 const bellTimer = ref<ReturnType<typeof setInterval> | null>(null);
 
+function onNoticesCleared(): void { void refreshBell(); }
+
 onMounted(() => {
   refreshBell();
   bellTimer.value = setInterval(refreshBell, 60000);
   checkUpdate();
   document.addEventListener('click', clickOutside);
+  window.addEventListener('hp-notifications-cleared', onNoticesCleared);
 });
 onBeforeUnmount(() => {
   document.removeEventListener('click', clickOutside);
+  window.removeEventListener('hp-notifications-cleared', onNoticesCleared);
   if (bellTimer.value) clearInterval(bellTimer.value);
   if (gsTimer) { clearTimeout(gsTimer); gsTimer = null; }
 });

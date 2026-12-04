@@ -49,18 +49,13 @@ function lineCls(l: string): string {
 }
 
 async function siteLog(kind: 'access' | 'error'): Promise<void> {
-  const s = siteState.site;
-  if (!s) return;
-  const gen = ++logGen;
+  if (!siteState.site) return;
   logKind.value = kind;
-  let d: any;
-  try { d = await api('/api/site/' + s.id + '/logs?type=' + kind); }
-  catch (e) { toastErr(e); return; }
-  if (gen !== logGen) return; // пока ждали — журнал уже переключили
-  renderLogBox(d);
+  // фильтры, заданные пользователем, сохраняются при переключении журнала
+  await applyLogFiltersNow();
 }
 
-function siteLogRefresh(): void { void siteLog(logKind.value); }
+function siteLogRefresh(): void { void applyLogFiltersNow(); }
 
 async function renderLogBox(d: any): Promise<void> {
   lines.value = d.lines || [];
@@ -129,14 +124,10 @@ function logsClear(): void {
 
 function toggleAuto(): void {
   if (auto.value) {
-    autoTimer = setInterval(() => {
-      const gen = ++logGen;
-      void api('/api/site/' + (siteState.site?.id || 0) + '/logs?type=' +
-        logKind.value).then((d) => {
-          if (gen !== logGen) return;
-          renderLogBox(d);
-        }).catch(() => { /* тихо */ });
-    }, 10000);
+    if (autoTimer) clearInterval(autoTimer);
+    // обновляем с учётом текущих фильтров: раньше автообновление
+    // сбрасывало фильтры и показывало «сырой» журнал
+    autoTimer = setInterval(() => { void applyLogFiltersNow(); }, 10000);
   } else if (autoTimer) {
     clearInterval(autoTimer);
     autoTimer = null;

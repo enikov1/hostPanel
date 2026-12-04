@@ -14,26 +14,44 @@ import UiIcon from './UiIcon.vue';
 
 const emit = defineEmits<{ close: [] }>();
 
+/* Стек открытых модалок: Escape должен закрывать только верхнюю,
+   иначе один Esc закрывал и диалог, и подтверждение под ним. */
+const modalStack: symbol[] = [];
+const uid = Symbol('modal');
+
 function close(): void {
   if (props.locked) return;
   emit('close');
 }
 
 /* Escape закрывает открытое окно (глобальный слушатель — окно в Teleport,
-   фокус может быть где угодно). */
+   фокус может быть где угодно). Исключение — панель поиска внутри
+   редактора: там Esc закрывает только её, а не всё окно. */
 function onKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && props.open) {
-    e.stopPropagation();
-    close();
-  }
+  if (e.key !== 'Escape' || !props.open) return;
+  if (modalStack[modalStack.length - 1] !== uid) return;
+  const t = e.target as HTMLElement | null;
+  if (t && t.closest && t.closest('.find-bar')) return;
+  e.stopPropagation();
+  close();
 }
 
 watch(() => props.open, (v) => {
-  if (v) document.addEventListener('keydown', onKey, true);
-  else document.removeEventListener('keydown', onKey, true);
+  const i = modalStack.indexOf(uid);
+  if (v) {
+    if (i < 0) modalStack.push(uid);
+    document.addEventListener('keydown', onKey, true);
+  } else {
+    if (i >= 0) modalStack.splice(i, 1);
+    document.removeEventListener('keydown', onKey, true);
+  }
 }, { immediate: true });
 
-onBeforeUnmount(() => { document.removeEventListener('keydown', onKey, true); });
+onBeforeUnmount(() => {
+  const i = modalStack.indexOf(uid);
+  if (i >= 0) modalStack.splice(i, 1);
+  document.removeEventListener('keydown', onKey, true);
+});
 </script>
 
 <template>

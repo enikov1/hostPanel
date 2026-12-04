@@ -9,14 +9,30 @@ import shutil
 from .. import config, utils
 from ..context import CTX, site_docroot_abs
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
-    health, confeditor, packages
+    health, confeditor, packages, jobs
 from .router import get, post, ok, err, done, site_or_404
 
 
+# граница точной арифметики JavaScript: Number.MAX_SAFE_INTEGER = 2^53-1.
+# id больше этого браузер округляет, и карточка сайта /sites/<id>
+# перестаёт находиться (а действия уходят на несуществующий id).
+MAX_SAFE_SITE_ID = (1 << 53) - 1
+
+
 def _new_site_id():
-    """Уникальный int-id сайта: случайный 62-битный токен вместо
-    time*1000 % 1e9 (при пакетном создании давал коллизии)."""
-    return secrets.randbits(62)
+    """Уникальный int-id сайта в пределах точности JavaScript.
+
+    Раньше здесь был 62-битный токен: сервер его принимал, но браузер
+    хранил уже округлённое число — созданный сайт нельзя было открыть
+    и настроить. 52 бита дают ~4.5e15 вариантов и точны в JS.
+    """
+    used = set()
+    if CTX.store is not None:
+        used = {s.get("id") for s in CTX.store.data.get("sites", [])}
+    while True:
+        sid = secrets.randbits(52)
+        if sid and sid not in used:
+            return sid
 
 
 @get("/api/sites")
@@ -43,31 +59,76 @@ def list_sites(handler, qs):
     return ok(sites=out)
 
 
-@post("/api/sites/create")
-def create_site(handler, body):
+class _SiteCreateError(Exception):
+    """Ошибка создания сайта с кодом HTTP для синхронного API."""
+
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code = code
+
+
+def _site_create_steps(body):
+    """Шаги фоновой задачи — только те, что реально будут выполнены."""
+    steps = [("check", "Проверяем домен и службы"),
+             ("files", "Создаём папку сайта"),
+             ("config", "Настраиваем веб-сервер")]
+    if str(body.get("ssl_kind") or "none") != "none":
+        steps.append(("ssl", "Выпускаем SSL-сертификат"))
+    try:
+        parent_id = int(body.get("parent") or 0)
+    except (TypeError, ValueError):
+        parent_id = 0
+    if body.get("create_db") and not parent_id:
+        steps.append(("db", "Создаём базу данных"))
+    steps.append(("save", "Сохраняем настройки"))
+    return steps
+
+
+def _create_site_impl(body, report=None):
+    """Создание сайта: общая часть для синхронного и фонового API.
+
+    report(key, text) — необязательный прогресс для UI. Возвращает
+    dict: site_id, domain, db, warnings. Ошибки — _SiteCreateError.
+    """
     from ..core import db as db_mod
+    from ..context import have, STATE_LOCK
+    from ..state import default_security
+
+    def step(key, message=""):
+        if report:
+            report(key, message)
+
     st = CTX.store.data
     domain = (body.get("domain") or "").strip().lower()
-    parent_id = int(body.get("parent") or 0)
+    try:
+        parent_id = int(body.get("parent") or 0)
+    except (TypeError, ValueError):
+        raise _SiteCreateError("некорректный родительский сайт")
+    try:
+        node_port = int(body.get("node_port") or 3000)
+    except (TypeError, ValueError):
+        raise _SiteCreateError("некорректный порт Node.js")
+    if not (1 <= node_port <= 65535):
+        raise _SiteCreateError("некорректный порт Node.js")
     parent = None
+    step("check")
     if parent_id:
         parent = CTX.store.find_site(parent_id)
         if not parent:
-            return err("родительский сайт не найден", 404)
+            raise _SiteCreateError("родительский сайт не найден", 404)
         # поддомен: проверяем, что domain = label.parent
         if not domain.endswith("." + parent["domain"]):
-            return err("поддомен должен заканчиваться на .%s"
-                       % parent["domain"])
+            raise _SiteCreateError("поддомен должен заканчиваться на .%s"
+                                   % parent["domain"])
         label = domain[: -(len(parent["domain"]) + 1)]
         if not utils.valid_subdomain(label):
-            return err("некорректное имя поддомена")
+            raise _SiteCreateError("некорректное имя поддомена")
     elif not utils.valid_domain(domain):
-        return err("некорректное имя домена")
+        raise _SiteCreateError("некорректное имя домена")
     if any(s["domain"] == domain for s in st["sites"]):
-        return err("такой сайт уже есть")
+        raise _SiteCreateError("такой сайт уже есть")
     # -- предпроверки: не установленные службы сообщаем сразу и понятно ----
     if not CTX.demo:
-        from ..context import have
         ws = body.get("webserver", "nginx")
         missing = []
         if ws != "apache" and not have("nginx"):
@@ -83,7 +144,7 @@ def create_site(handler, body):
         if missing:
             names = ", ".join(h[1] for h in missing)
             ids = " ".join('{"name":"%s"}' % h[0] for h in missing)
-            return err(
+            raise _SiteCreateError(
                 "на сервере не установлено: %s. Откройте раздел «Установка "
                 "ПО» и установите там (запрос API: /api/software/install %s)"
                 % (names, ids), 400)
@@ -91,14 +152,15 @@ def create_site(handler, body):
             body.get("db_engine") in ("mysql", "pg") else "mysql"
         if body.get("create_db") and not parent_id:
             if db_engine == "mysql" and not have("mysql"):
-                return err("MariaDB не установлена — установите её в разделе "
-                           "«Установка ПО» (элемент «MariaDB»), выберите "
-                           "PostgreSQL или снимите галочку «Создать базу "
-                           "данных»", 400)
+                raise _SiteCreateError(
+                    "MariaDB не установлена — установите её в разделе "
+                    "«Установка ПО» (элемент «MariaDB»), выберите "
+                    "PostgreSQL или снимите галочку «Создать базу данных»")
             if db_engine == "pg" and not have("psql"):
-                return err("PostgreSQL не установлен — установите его в "
-                           "разделе «Установка ПО» (элемент «PostgreSQL») "
-                           "или выберите MariaDB", 400)
+                raise _SiteCreateError(
+                    "PostgreSQL не установлен — установите его в разделе "
+                    "«Установка ПО» (элемент «PostgreSQL») или выберите "
+                    "MariaDB")
     if parent:
         docroot = os.path.join(os.path.dirname(parent["docroot"]),
                                "subdomains", domain.split(".")[0],
@@ -108,6 +170,15 @@ def create_site(handler, body):
     else:
         docroot = body.get("docroot") or os.path.join(
             CTX.www_root, domain, "public_html")
+        # произвольный docroot — только внутри корня сайтов: иначе один
+        # запрос может указать /var или /opt/hostpanel (удаление сайта
+        # с delete_files потом снесёт лишнее)
+        if body.get("docroot"):
+            base = os.path.realpath(CTX.www_root)
+            real = os.path.realpath(str(docroot))
+            if real == base or not real.startswith(base + os.sep):
+                raise _SiteCreateError(
+                    "папка сайта должна находиться внутри %s" % CTX.www_root)
     site = {
         "id": _new_site_id(),
         "domain": domain, "enabled": True, "parent": parent_id,
@@ -121,30 +192,38 @@ def create_site(handler, body):
         "fpm": {"pm": "dynamic", "max_children": 10, "start_servers": 3,
                 "min_spare": 2, "max_spare": 5},
         "node": {"enabled": body.get("webserver") == "nginx+node",
-                 "version": body.get("node_version", "20"),
-                 "port": int(body.get("node_port") or 3000),
-                 "script": body.get("node_script", "app.js")},
+                 "version": str(body.get("node_version") or "20")[:10],
+                 "port": node_port,
+                 "script": str(body.get("node_script") or "app.js")[:200]},
         "security": {}, "created": utils.now_str(), "db_id": 0}
-    from ..state import default_security
     site["security"] = default_security()
     if site["webserver"] == "static":
         site["php"] = ""
+    warnings = []
+    step("files")
     e = templates.provision_site_files(site)
     if e:
-        return err(e, 500)
+        raise _SiteCreateError(e, 500)
+    step("config")
     okc, errc = templates.write_site_configs(site)
     if not okc:
-        return err("конфиги не применены: %s" % errc, 500)
+        raise _SiteCreateError("конфиги не применены: %s" % errc, 500)
     if body.get("ssl_kind") and body["ssl_kind"] != "none":
+        step("ssl")
         okc, errc = ssl_mod.issue(site, body["ssl_kind"],
                                   body.get("email", ""))
         if not okc:
+            warnings.append("SSL-сертификат не выпущен: %s" % errc)
             CTX.store.notify("SSL для %s: %s" % (domain, errc), "warn")
         else:
             # в конфиге сайта появился listen 443 ssl — перегенерируем
-            templates.write_site_configs(site)
+            okc2, errc2 = templates.write_site_configs(site)
+            if not okc2:
+                warnings.append("SSL выпущен, но конфиг не применился: %s"
+                                % errc2)
     db_info = None
     if body.get("create_db") and not parent_id:
+        step("db")
         import re as _re
         db_engine = body.get("db_engine") if \
             body.get("db_engine") in ("mysql", "pg") else "mysql"
@@ -155,18 +234,76 @@ def create_site(handler, body):
         if okc:
             db_info = {"name": dbname, "user": user, "password": password,
                        "engine": db_engine}
-            st.setdefault("dbs", []).append(
-                {"id": len(st["dbs"]) + 1, "name": dbname, "user": user,
-                 "size_bytes": 0, "tables": 0, "engine": db_engine})
-            site["db_id"] = len(st["dbs"])
+            with STATE_LOCK:
+                if CTX.demo:
+                    # db.create в демо уже добавил запись в state
+                    rec = next((d for d in st.get("dbs", [])
+                                if d.get("name") == dbname and
+                                d.get("engine", "mysql") == db_engine), None)
+                    if rec is not None:
+                        site["db_id"] = rec.get("id") or 0
+                else:
+                    st.setdefault("dbs", []).append(
+                        {"id": len(st["dbs"]) + 1, "name": dbname,
+                         "user": user, "size_bytes": 0, "tables": 0,
+                         "engine": db_engine})
+                    site["db_id"] = len(st["dbs"])
         else:
+            warnings.append("База данных не создана: %s" % errc)
             CTX.store.notify("БД не создана: %s" % errc, "warn")
-    st["sites"].append(site)
-    CTX.store.notify("Создан сайт %s (%s)%s"
-                     % (domain, site["webserver"],
-                        " · поддомен" if parent_id else ""))
-    return done("сайт %s создан" % domain,
-                {"site_id": site["id"], "db": db_info})
+    step("save")
+    with STATE_LOCK:
+        # пока шла работа, такой сайт мог создать параллельный запрос
+        if any(s["domain"] == domain for s in st["sites"]):
+            raise _SiteCreateError("такой сайт уже есть")
+        st["sites"].append(site)
+        CTX.store.notify("Создан сайт %s (%s)%s"
+                         % (domain, site["webserver"],
+                            " · поддомен" if parent_id else ""))
+        CTX.store.log_action("создан сайт %s" % domain)
+        CTX.store.save()
+    return {"site_id": site["id"], "domain": domain, "db": db_info,
+            "warnings": warnings}
+
+
+@post("/api/sites/create")
+def create_site(handler, body):
+    """Создание сайта (синхронно) — CLI и внешние интеграции."""
+    try:
+        res = _create_site_impl(body)
+    except _SiteCreateError as e:
+        return err(str(e), e.code)
+    except Exception as e:  # noqa: BLE001
+        return err("не удалось создать сайт: %s" % e, 500)
+    extra = {"site_id": res["site_id"], "db": res["db"]}
+    if res["warnings"]:
+        extra["warnings"] = res["warnings"]
+    r, code = ok(message="сайт %s создан" % res["domain"], **extra)
+    return r, code
+
+
+@post("/api/sites/create-bg")
+def create_site_bg(handler, body):
+    """Создание сайта в фоне: UI сразу получает id задачи и опрашивает
+    /api/jobs/<id>. Панель при этом остаётся отзывчивой."""
+    domain = (body.get("domain") or "").strip()
+    if not domain:
+        return err("укажите домен")
+    if jobs.has_running("site-create"):
+        return err("другое создание сайта уже выполняется — дождитесь "
+                   "завершения", 409)
+    jid = jobs.start("site-create", _site_create_steps(body),
+                     lambda report: _create_site_impl(body, report))
+    return ok(job_id=jid,
+              message="создание сайта %s запущено" % domain)
+
+
+@get("/api/jobs/:id")
+def job_status(handler, qs, jid):
+    j = jobs.get(jid)
+    if not j:
+        return err("задача не найдена или уже завершена", 404)
+    return ok(job=j)
 
 
 # -- импорт сайта архивом (переезд с другого хостинга) ------------------------
@@ -206,13 +343,15 @@ def sites_import_archive(handler, body):
     if not zip_data:
         return err("прикрепите zip-архив с файлами сайта")
     site = CTX.store.find_site_by_domain(domain)
-    if not site:
+    created_new = site is None
+    if created_new:
         # создаём простой nginx-сайт (без PHP — тип меняется в настройках)
         from ..state import default_security
         st = CTX.store.data
         if any(s["domain"] == domain for s in st["sites"]):
             return err("сайт уже существует")
-        docroot = os.path.join(CTX.www_root, domain, "public_html")
+        docroot = ("demo_www/%s/public_html" % domain) if CTX.demo \
+            else os.path.join(CTX.www_root, domain, "public_html")
         site = {
             "id": _new_site_id(),
             "domain": domain, "enabled": True, "parent": 0,
@@ -233,7 +372,6 @@ def sites_import_archive(handler, body):
         okc, errc = templates.write_site_configs(site)
         if not okc:
             return err("конфиги не применены: %s" % errc, 500)
-        st["sites"].append(site)
     docroot = site_docroot_abs(site)
     if not os.path.isdir(docroot):
         os.makedirs(docroot, exist_ok=True)
@@ -249,11 +387,22 @@ def sites_import_archive(handler, body):
                 for m in z.namelist():
                     norm = os.path.normpath(m)
                     if norm.startswith("..") or os.path.isabs(norm):
+                        shutil.rmtree(staging, ignore_errors=True)
+                        if created_new:
+                            templates.remove_site_configs(site)
+                            shutil.rmtree(docroot, ignore_errors=True)
                         return err("небезопасное имя в архиве: %s" % m)
                     members.append(m)
                 z.extractall(staging, members=members)
         except _zipfile.BadZipFile:
             shutil.rmtree(staging, ignore_errors=True)
+            if created_new:
+                # откатываем созданный под импорт сайт: конфиги и папку
+                templates.remove_site_configs(site)
+                try:
+                    shutil.rmtree(docroot, ignore_errors=True)
+                except OSError:
+                    pass
             return err("файл не zip-архив (или повреждён)")
         # если архив с одним корневым каталогом — поднимаем содержимое
         entries = os.listdir(staging)
@@ -283,6 +432,10 @@ def sites_import_archive(handler, body):
             timeout=120)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    # сайт добавляем только после успешной распаковки: раньше при ошибке
+    # zip он оставался в state как «полупустой» и воскресал после save
+    if created_new:
+        CTX.store.data["sites"].append(site)
     # 2. импорт дампа базы
     if sql_data and db_name:
         okc, msg = db_mod.import_dump(db_name, sql_data, sql_name, engine)
@@ -302,40 +455,73 @@ def update_site(handler, body):
     if e:
         return e
     import re as _re
-    for key in ("webserver", "php", "php_modules"):
-        if key in body:
-            site[key] = body[key]
-    # значения попадают в root-конфиги (nginx/fpm/systemd) — жёсткая валидация
-    if not _re.match(r"^(nginx[+]php|nginx[+]apache|apache|nginx[+]node|static)$",
-                     str(site.get("webserver") or "")):
+    old_node_enabled = bool((site.get("node") or {}).get("enabled"))
+    # Значения попадают в root-конфиги (nginx/fpm/systemd), поэтому сначала
+    # проверяем ВСЁ во временных переменных и только потом применяем к site.
+    # Раньше невалидный запрос успевал испортить site в памяти.
+    new_ws = str(body.get("webserver", site.get("webserver")) or "")
+    if not _re.match(r"^(nginx|nginx[+]php|nginx[+]apache|apache|"
+                     r"nginx[+]node|static)$", new_ws):
         return err("недопустимый веб-сервер")
-    if site.get("php") and not _re.match(r"^[0-9]+[.][0-9]+$", str(site["php"])):
+    if new_ws == "nginx+php":  # старый идентификатор из старых сборок
+        new_ws = "nginx"
+    new_php = str(body.get("php", site.get("php")) or "")
+    if new_php and not _re.match(r"^[0-9]+[.][0-9]+$", new_php):
         return err("недопустимая версия PHP")
-    if isinstance(site.get("fpm"), dict):
-        f = site["fpm"]
-        if str(f.get("pm") or "dynamic") not in ("dynamic", "static",
-                                                 "ondemand"):
+    if new_ws in ("static", "nginx+node"):
+        new_php = ""
+    mods = body.get("php_modules", site.get("php_modules") or [])
+    if not isinstance(mods, list):
+        return err("некорректный список PHP-модулей")
+    clean_mods = []
+    for m in mods:
+        m = str(m or "")
+        if not _re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", m):
+            return err("некорректное имя PHP-модуля: %s" % m[:40])
+        clean_mods.append(m)
+    clean_mods = list(dict.fromkeys(clean_mods))
+    fpm = dict(site.get("fpm") or {})
+    if isinstance(body.get("fpm"), dict):
+        fpm.update(body["fpm"])
+    if fpm:
+        if str(fpm.get("pm") or "dynamic") not in ("dynamic", "static",
+                                                   "ondemand"):
             return err("недопустимый режим FPM")
-        for k in ("max_children", "start_servers"):
+        for k in ("max_children", "start_servers", "min_spare", "max_spare"):
+            if k not in fpm:
+                continue
             try:
-                v = int(f.get(k) or 0)
+                v = int(fpm.get(k) or 0)
             except (TypeError, ValueError):
                 return err("некорректное значение %s" % k)
             if not (1 <= v <= 999):
                 return err("некорректное значение %s" % k)
-            f[k] = v
-    if isinstance(site.get("node"), dict):
-        n = site["node"]
+            fpm[k] = v
+    node = dict(site.get("node") or {})
+    if isinstance(body.get("node"), dict):
+        node.update(body["node"])
+    if node:
         try:
-            nport = int(n.get("port") or 0)
+            nport = int(node.get("port") or 0)
         except (TypeError, ValueError):
             return err("некорректный порт Node.js")
         if not (1 <= nport <= 65535):
             return err("некорректный порт Node.js")
-        n["port"] = nport
-        n["script"] = str(n.get("script") or "")[:200]
-        if chr(10) in n["script"] or chr(13) in n["script"]:
+        node["port"] = nport
+        node["script"] = str(node.get("script") or "")[:200]
+        if chr(10) in node["script"] or chr(13) in node["script"] or \
+                " " in node["script"] or "\t" in node["script"]:
             return err("некорректный скрипт Node.js")
+        node["enabled"] = bool(node.get("enabled"))
+        node["version"] = str(node.get("version") or "20")[:10]
+    # --- применяем проверенные значения ---
+    site["webserver"] = new_ws
+    site["php"] = new_php
+    site["php_modules"] = clean_mods
+    if fpm:
+        site["fpm"] = fpm
+    if node:
+        site["node"] = node
     www_reissue = False
     if "www" in body:
         old_www = bool(site.get("www"))
@@ -344,8 +530,6 @@ def update_site(handler, body):
         www_reissue = (site["www"] and not old_www and
                        not site.get("parent") and
                        (site.get("ssl") or {}).get("kind") == "letsencrypt")
-    if "fpm" in body and site["fpm"]:
-        site["fpm"].update(body["fpm"])
     if isinstance(body.get("perf"), dict):
         from ..state import default_perf
         perf = site.setdefault("perf", default_perf())
@@ -375,15 +559,30 @@ def update_site(handler, body):
             v = str(body["snippets"]["upload_size"] or "").strip()
             snip["upload_size"] = v if v in ("64m", "128m", "256m", "512m",
                                              "1g", "2g") else ""
-    if "node" in body:
-        site.setdefault("node", {}).update(body["node"])
     if "enabled" in body:
         site["enabled"] = bool(body["enabled"])
-    okc, errc = templates.write_site_configs(site)
-    if not okc:
-        return err("конфиги не применены: %s" % errc, 500)
-    if site.get("node", {}).get("enabled"):
-        nodejs.apply(site, "restart")
+    # Выключенный сайт должен отдавать заглушку 503, а не обычный конфиг:
+    # раньше галочка «Сайт включён» в карточке только меняла флаг в state,
+    # и сайт продолжал работать.
+    if not site["enabled"]:
+        okc, errc = templates.write_site_disabled(site)
+        if not okc:
+            return err("заглушка не применена: %s" % errc, 500)
+    else:
+        if not CTX.demo:
+            templates.remove_site_disabled(site)
+        okc, errc = templates.write_site_configs(site)
+        if not okc:
+            return err("конфиги не применены: %s" % errc, 500)
+    node_now = bool(site.get("node", {}).get("enabled"))
+    if old_node_enabled and not node_now:
+        # выключили приложение — остановить юнит. apply() при enabled=False
+        # выходит сразу, поэтому передаём временную копию с enabled=True
+        tmp = dict(site)
+        tmp["node"] = dict(site.get("node") or {}, enabled=True)
+        nodejs.apply(tmp, "disable")
+    elif node_now and site["enabled"]:
+        nodejs.apply(site, "enable" if not old_node_enabled else "restart")
     msg = "настройки сайта %s сохранены" % site["domain"]
     if www_reissue:
         # certbot --expand в фоне: конфиг менять не нужно, серт обновится
@@ -472,9 +671,26 @@ def _remove_site(site, delete_files):
     nodejs.remove_unit(site)
     if delete_files:
         try:
-            root = site_docroot_abs(site) if not CTX.demo \
-                else os.path.join(CTX.home, site["docroot"])
-            shutil.rmtree(os.path.dirname(root), ignore_errors=True)
+            root = os.path.realpath(
+                site_docroot_abs(site) if not CTX.demo
+                else os.path.join(CTX.home, site["docroot"]))
+            base = os.path.realpath(
+                CTX.www_root if not CTX.demo
+                else os.path.join(CTX.home, "demo_www"))
+            # Стандартный docroot — <base>/<домен>/public_html: удаляем папку
+            # домена. Но НИКОГДА не поднимаемся выше base: docroot вида
+            # /var/www раньше приводил к удалению /var целиком.
+            target = root
+            parent = os.path.dirname(root)
+            if os.path.dirname(parent) == base and \
+                    os.path.basename(root) == "public_html":
+                target = parent
+            if target == base or not target.startswith(base + os.sep):
+                CTX.store.notify("Удаление файлов сайта %s пропущено: "
+                                 "папка вне %s" % (site["domain"], base),
+                                 "warn")
+            else:
+                shutil.rmtree(target, ignore_errors=True)
         except OSError:
             pass
     CTX.store.data["sites"] = [s for s in CTX.store.data["sites"]

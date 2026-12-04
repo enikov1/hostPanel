@@ -17,21 +17,30 @@ def create(site_ids=None, with_db=True):
     bid = stamp + "-" + secrets.token_hex(3)
     bdir = os.path.join(store.home, "backups")
     os.makedirs(bdir, exist_ok=True)
-    path = os.path.join(bdir, "backup-%s.tar.gz" % stamp)
+    # bid в имени: две копии в одну секунду больше не перезаписывают друг
+    # друга (retention потом могла удалить файл живого бэкапа)
+    path = os.path.join(bdir, "backup-%s.tar.gz" % bid)
     sites = [s for s in store.data["sites"]
              if not site_ids or s["id"] in site_ids]
     tmp = tempfile.mkdtemp(prefix="hp-dump-")
     sql_path = None
+    dumped = False
     try:
-        if with_db and not CTX.demo and have("mysqldump") and \
-                store.data.get("dbs"):
+        mysql_dbs = [d["name"] for d in (store.data.get("dbs") or [])
+                     if d.get("engine", "mysql") == "mysql"]
+        if with_db and not CTX.demo and have("mysqldump") and mysql_dbs:
             args = ["mysqldump", "--single-transaction", "--databases"] + \
-                [d["name"] for d in store.data["dbs"]]
-            code, out, _ = run(args, timeout=600, as_root=True)
+                mysql_dbs
+            code, out, err = run(args, timeout=600, as_root=True)
             if code == 0 and out:
                 sql_path = os.path.join(tmp, "databases.sql")
                 with open(sql_path, "w", encoding="utf-8") as f:
                     f.write(out)
+                dumped = True
+            else:
+                store.notify("Дамп баз не создан: %s"
+                             % ((err or out or "ошибка mysqldump")[:200]),
+                             "warn")
         with tarfile.open(path, "w:gz") as tar:
             for s in sites:
                 root = os.path.join(store.home, s["docroot"]) if CTX.demo \
@@ -43,11 +52,15 @@ def create(site_ids=None, with_db=True):
             tar.add(store.path, arcname="state.json")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        os.chmod(path, 0o600)  # в архиве state.json с паролями и дамп БД
+    except OSError:
+        pass
     meta = {"id": bid, "file": path,
             "size": os.path.getsize(path) if os.path.exists(path) else 0,
             "created": utils.now_str(),
             "sites": [s["domain"] for s in sites],
-            "with_db": bool(with_db), "status": "готов"}
+            "with_db": bool(dumped), "status": "готов"}
     store.data.setdefault("backups", []).insert(0, meta)
     _retention()
     store.notify("Резервная копия создана (%s)" % utils.human_size(meta["size"]))
@@ -83,9 +96,11 @@ def restore(bid, target_domains=None):
     tmp = tempfile.mkdtemp(prefix="hp-restore-")
     try:
         with tarfile.open(meta["file"], "r:gz") as tar:
-            # защита от zip-slip: filter="data" режет симлинки/устройства
+            # защита от zip-slip: только обычные файлы/каталоги (без
+            # симлинков и устройств), filter="data" — дополнительный слой
             members = [m for m in tar.getmembers()
-                       if not os.path.isabs(m.name) and ".." not in m.name]
+                       if not os.path.isabs(m.name) and ".." not in m.name
+                       and (m.isfile() or m.isdir())]
             try:
                 tar.extractall(tmp, members=members, filter="data")
             except TypeError:  # Python < 3.12 без параметра filter
@@ -108,12 +123,23 @@ def restore(bid, target_domains=None):
                 # копируем РЯДОМ и только потом меняем местами: при сбое
                 # копирования старые файлы сайта остаются на месте
                 staging = dst + ".hp-restore-new"
+                old = dst + ".hp-restore-old"
                 shutil.rmtree(staging, ignore_errors=True)
+                shutil.rmtree(old, ignore_errors=True)
                 try:
                     shutil.copytree(src, staging)
                     if os.path.isdir(dst):
-                        shutil.rmtree(dst)
-                    os.rename(staging, dst)
+                        os.rename(dst, old)  # старую папку пока не удаляем
+                    try:
+                        os.rename(staging, dst)
+                    except OSError:
+                        if os.path.isdir(old):  # откат: вернуть старую папку
+                            os.rename(old, dst)
+                        raise
+                    shutil.rmtree(old, ignore_errors=True)
+                    if not CTX.demo:
+                        run(["chown", "-R", "www-data:www-data", dst],
+                            timeout=300, as_root=True)
                     restored.append(dom)
                 except (OSError, shutil.Error) as e:
                     shutil.rmtree(staging, ignore_errors=True)
@@ -121,9 +147,10 @@ def restore(bid, target_domains=None):
         sql = os.path.join(tmp, "databases.sql")
         if os.path.exists(sql) and not CTX.demo and have("mysql"):
             with open(sql, encoding="utf-8") as f:
+                # root через unix-socket (как остальные операции с БД):
+                # /etc/mysql/debian.cnf есть не на всех установках MySQL 8
                 code, _out, err = run(
-                    ["mysql", "--defaults-extra-file=/etc/mysql/debian.cnf"],
-                    timeout=600, input_text=f.read(), as_root=True)
+                    ["mysql"], timeout=600, input_text=f.read(), as_root=True)
             if code != 0:
                 errors.append("БД не восстановлена: %s"
                               % ((err or "код %s" % code)[:150])[:200])

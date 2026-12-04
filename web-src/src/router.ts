@@ -113,7 +113,19 @@ export function navVisible(): NavItem[] {
   return NAV.filter((n) => !n.expert || me.expert);
 }
 
+/** Старые/сокращённые id разделов (их отдаёт /api/search). */
+const NAV_ALIAS: Record<string, string> = {
+  overview: '/',
+  dbs: '/databases',
+  db: '/databases',
+  term: '/terminal',
+  certs: '/certificates',
+  swset: '/software/settings',
+  software_settings: '/software/settings',
+};
+
 /** Для поиска/редиректов: путь раздела по его прежнему id. */
 export function navPath(id: string): string {
+  if (NAV_ALIAS[id]) return NAV_ALIAS[id];
   return (NAV.find((n) => n.path === '/' + id) || NAV[0]).path;
 }

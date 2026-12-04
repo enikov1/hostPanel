@@ -8,6 +8,7 @@ const cmd = ref('');
 const out = ref('root@server — команды выполняются на сервере (замена SSH)\n');
 const outEl = ref<HTMLElement | null>(null);
 const cmdEl = ref<HTMLInputElement | null>(null);
+const running = ref(false);
 
 let hist: string[] = [];
 let histIdx = -1;
@@ -20,9 +21,11 @@ function scrollDown(): void {
 }
 
 async function run(): Promise<void> {
+  if (running.value) return; // одна команда за раз: иначе вывод и cwd гоняются
   const c = cmd.value.trim();
   if (!c) return;
   const w = cwd.value.trim() || '/root';
+  running.value = true;
   out.value += 'root:~$ ' + c + '\n';
   hist.push(c);
   if (hist.length > 100) hist.shift();
@@ -34,9 +37,12 @@ async function run(): Promise<void> {
     out.value += (r.output && r.output.trim()) ? r.output : '(нет вывода)';
     if (r.code !== 0) out.value += '\n[код завершения ' + r.code + ']';
     out.value += '\n';
+    // сервер сам сообщает фактическую папку после cd
+    if (r.cwd) cwd.value = r.cwd;
   } catch (e: any) {
     out.value += 'ОШИБКА: ' + (e.message || String(e)) + '\n';
   }
+  running.value = false;
   scrollDown();
 }
 
@@ -78,8 +84,10 @@ onMounted(() => { cmdEl.value?.focus(); });
          style="height:440px;overflow:auto;white-space:pre-wrap;background:var(--hover)">{{ out }}</div>
     <div class="row" style="margin-top:10px">
       <input ref="cmdEl" v-model="cmd" type="text" class="mono" autocomplete="off"
-             placeholder="команда, например: df -h" style="flex:1" @keydown="onKey">
-      <button class="btn primary" @click="run()">Выполнить</button>
+             placeholder="команда, например: df -h" style="flex:1"
+             :disabled="running" @keydown="onKey">
+      <button class="btn primary" :disabled="running" @click="run()">
+        {{ running ? 'Выполняю…' : 'Выполнить' }}</button>
       <button class="btn" @click="clear()">Очистить</button>
     </div>
     <div class="faint" style="font-size:11.5px;margin-top:6px">

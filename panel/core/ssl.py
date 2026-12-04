@@ -17,6 +17,30 @@ def paths(domain):
             "dir": d}
 
 
+def _copy_live_cert(domain):
+    """Копирует актуальный серт certbot из /etc/letsencrypt/live в панель.
+
+    Конфиги nginx/apache ссылаются на копию в <home>/certs, поэтому
+    автопродление без этого шага оставляло сайт со старым сертификатом
+    (и через 90 дней HTTPS переставал работать). Возвращает (ok, err).
+    """
+    import shutil
+    live = "/etc/letsencrypt/live/" + domain
+    full = os.path.join(live, "fullchain.pem")
+    key = os.path.join(live, "privkey.pem")
+    if not (os.path.exists(full) and os.path.exists(key)):
+        return False, "файлы %s не найдены" % live
+    p = paths(domain)
+    try:
+        os.makedirs(os.path.dirname(p["cert"]), exist_ok=True)
+        shutil.copy(full, p["cert"])
+        shutil.copy(key, p["key"])
+        os.chmod(p["key"], 0o600)
+        return True, ""
+    except OSError as e:
+        return False, str(e)
+
+
 def issue(site, kind, email=""):
     """Выпускает сертификат: letsencrypt (certbot) или selfsigned."""
     domain = site["domain"]
@@ -37,7 +61,10 @@ def issue(site, kind, email=""):
     if not have("certbot"):
         return False, ("certbot не установлен — установите его в разделе "
                        "«Установка ПО» панели (элемент «Certbot»)")
-    plugin = "--nginx" if site["webserver"].startswith("nginx") else "--apache"
+    # публичный порт 80/443 обслуживает nginx для ВСЕХ типов сайтов
+    # (apache-режимы — через proxy_pass), поэтому и certbot должен
+    # проверять домен через nginx; --apache ушёл бы на 8081
+    plugin = "--nginx" if have("nginx") else "--apache"
     args = ["certbot", plugin, "-d", domain]
     # www добавляется в SAN только когда сайт действительно обслуживает
     # www (флаг www у сайта); поддомены никогда не имеют www-имени
@@ -56,16 +83,9 @@ def issue(site, kind, email=""):
     if ok:
         # certbot кладёт серт в /etc/letsencrypt/live — копируем в панельную
         # папку, на которую ссылается конфиг сайта
-        import shutil
-        live = "/etc/letsencrypt/live/" + domain
-        p = paths(domain)
-        os.makedirs(os.path.dirname(p["cert"]), exist_ok=True)
-        try:
-            shutil.copy(os.path.join(live, "fullchain.pem"), p["cert"])
-            shutil.copy(os.path.join(live, "privkey.pem"), p["key"])
-            os.chmod(p["key"], 0o600)
-        except OSError as e:
-            return False, "сертификат выпущен, но не скопирован: %s" % e
+        copied, copy_err = _copy_live_cert(domain)
+        if not copied:
+            return False, "сертификат выпущен, но не скопирован: %s" % copy_err
         domains = [domain] + (["www." + domain]
                               if site.get("www") and not site.get("parent")
                               else [])
@@ -121,9 +141,15 @@ def renew_all():
             store.notify("Автопродление SSL: ошибка certbot: %s"
                          % ((err or out or "неизвестная ошибка")[:200]),
                          "warn")
-        else:
-            from . import templates
-            templates.webserver_reload()
+        # даже при частичной ошибке certbot мог продлить часть сертов —
+        # переносим всё, что лежит в live/ (свежее или старое, неважно)
+        for site in le_sites:
+            okc, e = _copy_live_cert(site["domain"])
+            if not okc:
+                store.notify("Автопродление SSL: %s — %s"
+                             % (site["domain"], e), "warn")
+        from . import templates
+        templates.webserver_reload()
     # фактические сроки сверяем для всех сертификатов (LE и самоподписанных)
     soon = []
     for site in store.data.get("sites", []):

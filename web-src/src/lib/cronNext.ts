@@ -18,7 +18,11 @@ function parseField(field: string, min: number, max: number): Set<number> | null
     else {
       const rm = body.match(/^(\d+)-(\d+)$/);
       if (rm) { lo = +rm[1]; hi = +rm[2]; }
-      else if (/^\d+$/.test(body)) { lo = hi = +body; }
+      else if (/^\d+$/.test(body)) {
+        lo = +body;
+        // «5/10» в cron = 5,15,25,… до максимума поля, а не только 5
+        hi = sm ? max : lo;
+      }
       else return null;
     }
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;

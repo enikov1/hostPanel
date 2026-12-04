@@ -52,9 +52,12 @@ function err5xx(): number {
     .reduce((a: number, c: any[]) => a + c[1], 0);
 }
 
+let statsGen = 0;
+
 async function load(): Promise<void> {
   const s = siteState.site;
   if (!s) return;
+  const gen = ++statsGen;
   loading.value = true;
   err.value = '';
   try {
@@ -69,13 +72,15 @@ async function load(): Promise<void> {
       !!(fCode.value || fIp.value.trim() || fUrl.value.trim() ||
          fErrors.value || fBots.value);
     const d = await api('/api/site/' + s.id + '/stats?' + q.toString());
+    if (gen !== statsGen) return; // устаревший ответ при быстром переключении
     st.value = d.stats;
     loading.value = false;   // сначала рендерим canvas, потом рисуем
     await nextTick(draw);
   } catch (e: any) {
+    if (gen !== statsGen) return;
     err.value = e.message || String(e);
+    loading.value = false;
   }
-  loading.value = false;
 }
 
 function applyFilters(): void { load(); }

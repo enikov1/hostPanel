@@ -42,11 +42,22 @@ def cld_install(handler, body, sid):
                    "«PHP и FPM»")
     if not site.get("fpm"):
         return err("для движка нужен пул PHP-FPM (вкладка «PHP и FPM»)")
+    # занятую задачу проверяем ДО создания базы, иначе отказ оставлял
+    # осиротевшую БД
+    with cld_mod.LOCK:
+        if cld_mod.TASK["running"]:
+            return err("установка движка уже выполняется — дождитесь "
+                       "завершения")
 
     # --- БД: новая или существующая ---
     db_mode = body.get("db_mode") or "new"
     if db_mode not in ("new", "existing"):
         return err("некорректный режим базы данных")
+    # подтверждение перезаписи проверяем ДО создания базы, чтобы отказ
+    # не оставлял осиротевшую БД
+    if not body.get("confirm_overwrite"):
+        return err("подтвердите, что файлы в корневой папке могут быть "
+                   "перезаписаны движком")
     import re
     domain = site["domain"]
 
@@ -66,16 +77,14 @@ def cld_install(handler, body, sid):
         CTX.store.log_action("движок Omro: создана база %s" % db_name)
     else:
         db_name = str(body.get("db_name") or "").strip().lower()
+        db_user = str(body.get("db_user") or db_name).strip().lower()
         db_password = str(body.get("db_password") or "")
         if not db_name or not db_mod.valid_name(db_name, "mysql"):
             return err("укажите существующую базу данных")
+        if db_user and not db_mod.valid_name(db_user, "mysql"):
+            return err("некорректное имя пользователя базы данных")
         if not db_password:
             return err("укажите пароль существующей базы данных")
-
-    # --- предупреждение о перезаписи подтверждено? ---
-    if not body.get("confirm_overwrite"):
-        return err("подтвердите, что файлы в корневой папке могут быть "
-                   "перезаписаны движком")
 
     # --- токен админки ---
     import secrets as _secrets

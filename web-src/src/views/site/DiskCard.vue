@@ -12,7 +12,7 @@ interface DiskRow { domain: string; disk: number; grow: number }
 const cv = ref<HTMLCanvasElement | null>(null);
 const hasChart = ref(true);
 
-const rows = computed<DiskRow[]>(() => {
+const allRows = computed<DiskRow[]>(() => {
   return props.sites.filter((s) => !s.parent)
     .map((s) => ({
       domain: s.domain,
@@ -21,10 +21,12 @@ const rows = computed<DiskRow[]>(() => {
         ? (s.disk || 0) - (s.disk_hist as { t: string; mb: number }[])[0].mb * 1024 * 1024
         : 0,
     }))
-    .sort((a, b) => b.disk - a.disk).slice(0, 8);
+    .sort((a, b) => b.disk - a.disk);
 });
+// в списке — топ-8, но «всего» считается по ВСЕМ сайтам
+const rows = computed(() => allRows.value.slice(0, 8));
 
-const total = computed(() => rows.value.reduce((a, x) => a + x.disk, 0));
+const total = computed(() => allRows.value.reduce((a, x) => a + x.disk, 0));
 const maxDisk = computed(() => Math.max(...rows.value.map((x) => x.disk), 1));
 
 function pct(x: DiskRow): number {
@@ -44,12 +46,18 @@ function draw(): void {
   const canvas = cv.value;
   if (!canvas) return;
   const byDate: Record<string, number> = {};
-  props.sites.filter((s) => !s.parent).forEach((s) =>
+  props.sites.filter((s) => !s.parent).forEach((s) => {
+    // точка раз в 6 часов — берём последнюю точку дня у КАЖДОГО сайта,
+    // затем суммируем сайты (раньше значение перезаписывалось последним)
+    const dayLast: Record<string, number> = {};
     (s.disk_hist || []).forEach((p) => {
       const day = (p.t || '').slice(0, 10);
-      // точка раз в 6 часов — берём ПОСЛЕДНЮЮ точку дня, а не сумму
-      if (day) byDate[day] = (p.mb || 0);
-    }));
+      if (day) dayLast[day] = (p.mb || 0);
+    });
+    Object.keys(dayLast).forEach((day) => {
+      byDate[day] = (byDate[day] || 0) + dayLast[day];
+    });
+  });
   const days = Object.keys(byDate).sort();
   if (days.length < 2) { hasChart.value = false; return; }
   hasChart.value = true;

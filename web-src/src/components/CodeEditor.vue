@@ -128,6 +128,10 @@ function applyFind(): void {
       off += node.data.length;
     }
     const all: any[] = [];
+    // навигация по совпадениям работает и без CSS Highlight API
+    scrollToMatch(curMatch.value);
+    matchLine.value = text.slice(0, matches[curMatch.value].start)
+      .split('\n').length;
     const HighlightCtor = (globalThis as any).Highlight;
     if (!HighlightCtor) return;
     matches.forEach((m, idx) => {
@@ -144,10 +148,7 @@ function applyFind(): void {
       all.push(r);
     });
     (CSS as any).highlights.set('hp-find', new HighlightCtor(...all));
-    scrollToMatch(curMatch.value);
-    matchLine.value = text.slice(0, matches[curMatch.value].start)
-      .split('\n').length;
-  } catch (e) { /* браузер без Highlight API — останется только навигация */ }
+  } catch (e) { /* браузер без Highlight API — остаётся навигация */ }
 }
 
 function scrollToMatch(idx: number): void {

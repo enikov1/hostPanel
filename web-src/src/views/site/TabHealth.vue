@@ -25,11 +25,11 @@ async function load(): Promise<void> {
   try {
     const d = await api('/api/site/' + s.id + '/health');
     h.value = d.report;
-    await nextTick(() => drawUptime(cv.value, (h.value.series || [])));
   } catch (e: any) {
     err.value = e.message || String(e);
   }
-  loading.value = false;
+  loading.value = false; // канвас существует только в ветке v-else
+  await nextTick(() => drawUptime(cv.value, (h.value?.series || [])));
 }
 
 onMounted(load);

@@ -126,6 +126,15 @@ def main():
     store.log_action("Панель запущена (порт %d, %s)"
                      % (port, "демо" if demo else "рабочий режим"))
     store.save()
+    # Обновляем системный crontab при старте: команды старых версий
+    # (`python3 -m panel ...` без PYTHONPATH) из cron не запускались.
+    if not demo:
+        try:
+            from .core import services as _services
+            _services.cron_write_system(
+                _services._cron_system_jobs(store.data))
+        except Exception as e:  # noqa: BLE001
+            utils.log("Обновление системного cron: %s" % e)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

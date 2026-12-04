@@ -4,7 +4,7 @@ import os
 import re
 
 from .. import config, utils
-from ..context import CTX
+from ..context import CTX, have, run
 from ..core import mail as mail_core
 from .router import get, post, ok, err, done
 
@@ -91,7 +91,7 @@ def mail_dns(handler, qs):
     server_ip = next((x for x in (out or "").split() if ":" not in x), "")
     spf = "v=spf1 a mx ip4:%s -all" % (server_ip or "СЕРВЕР_IP")
     dmarc = "v=DMARC1; p=quarantine; rua=mailto:postmaster@%s" % domain
-    dkim_path = os.path.join(config.DEFAULT_HOME, "mail", "dkim",
+    dkim_path = os.path.join(CTX.home, "mail", "dkim",
                              "%s.default.key" % domain)
     dkim_txt = ""
     if os.path.exists(dkim_path + ".txt"):
@@ -143,7 +143,7 @@ def mail_dkim_generate(handler, body):
         return err("некорректный домен")
     if CTX.demo:
         return done("демо: DKIM-ключ сгенерирован")
-    d = os.path.join(config.DEFAULT_HOME, "mail", "dkim")
+    d = os.path.join(CTX.home, "mail", "dkim")
     os.makedirs(d, exist_ok=True)
     key = os.path.join(d, "%s.default.key" % domain)
     txt = os.path.join(d, "%s.default.txt" % domain)

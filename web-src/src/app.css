@@ -271,6 +271,10 @@ html[data-theme="dark"] .logbox{background:#0a0f1a}
 .empty{padding:40px 10px;text-align:center;color:var(--faint);font-size:13.5px}
 .progress{height:8px;border-radius:4px;background:var(--sel);overflow:hidden}
 .progress i{display:block;height:100%;background:var(--primary);transition:width .3s;border-radius:4px}
+.spinner{width:16px;height:16px;flex-shrink:0;border-radius:50%;
+  border:2px solid var(--border);border-top-color:var(--primary);
+  animation:hp-rotate .8s linear infinite;display:inline-block;vertical-align:-3px}
+@keyframes hp-rotate{to{transform:rotate(360deg)}}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:var(--r);
   background:var(--sel);font-size:12.5px;font-weight:500;color:var(--muted)}

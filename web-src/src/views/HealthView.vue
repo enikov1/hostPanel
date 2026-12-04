@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /* ============ Страница «Живучесть» (старый id 'health') ============ */
-import { ref, onMounted, nextTick } from 'vue';
+import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { api } from '../api/client';
 import { toastErr } from '../lib/toast';
 import { fmtDate } from '../lib/format';
@@ -10,7 +10,11 @@ import type { SiteRow, HealthReport } from './monitoring/types';
 interface HealthRow { s: SiteRow; h: HealthReport | null }
 
 const rows = ref<HealthRow[]>([]);
+const loading = ref(true);
+const loadErr = ref('');
 const sparks = new Map<number, HTMLCanvasElement>();
+let timer: ReturnType<typeof setInterval> | null = null;
+let inFlight = false;
 
 function setSpark(id: number, el: unknown): void {
   if (el instanceof HTMLCanvasElement) sparks.set(id, el);
@@ -49,12 +53,18 @@ function incCount(r: HealthRow): number {
 }
 
 async function load(): Promise<void> {
+  if (inFlight) return; // не наслаиваем опросы
+  inFlight = true;
+  loadErr.value = '';
   let sites: SiteRow[];
   try {
     sites = (await api('/api/sites')).sites;
-  } catch (e) {
+  } catch (e: any) {
     rows.value = [];
+    loadErr.value = (e && e.message) || String(e);
     toastErr(e);
+    loading.value = false;
+    inFlight = false;
     return;
   }
   const rs: HealthRow[] = await Promise.all(sites.map(async (s) => {
@@ -69,14 +79,23 @@ async function load(): Promise<void> {
       drawUptime(sparks.get(r.s.id) || null, r.h.series.slice(-140));
     }
   });
+  loading.value = false;
+  inFlight = false;
 }
 
-onMounted(() => { void load(); });
+onMounted(() => {
+  void load();
+  // страница про состояние «прямо сейчас» — обновляем раз в 30 секунд
+  timer = setInterval(() => { void load(); }, 30000);
+});
+onBeforeUnmount(() => { if (timer) clearInterval(timer); });
 </script>
 
 <template>
   <div v-table>
-    <div class="card" style="padding:6px 10px">
+    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-else-if="loadErr" class="notice err">Не удалось загрузить данные: {{ loadErr }}</div>
+    <div v-else class="card" style="padding:6px 10px">
       <div class="twrap"><table>
         <thead><tr>
           <th>Сайт</th><th>Доступность 24 ч</th><th>7 дней</th><th>Ответ</th>

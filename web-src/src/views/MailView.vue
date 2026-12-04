@@ -19,31 +19,56 @@ const domains = computed<any[]>(() => (data.value || {}).domains || []);
 const mailboxes = computed<any[]>(() => (data.value || {}).mailboxes || []);
 const hostname = location.hostname;
 
+const loadErr = ref('');
+
 async function load(): Promise<void> {
   let d: any;
   try { d = await api('/api/mail'); }
-  catch (e) { if (!loaded.value) toastErr(e); return; }
+  catch (e: any) {
+    loadErr.value = (e && e.message) || String(e);
+    loaded.value = true; // иначе страница навсегда остаётся на «Загрузка…»
+    if (!data.value) toastErr(e);
+    return;
+  }
+  loadErr.value = '';
   data.value = d;
   loaded.value = true;
 }
 
 /* ---------- установка почтового стека ---------- */
 let unmounted = false;
+const mailInstalling = ref(false);
+const mailInstallStep = ref('');
 
 function mailInstallAll(): void {
+  if (mailInstalling.value) return;
   confirmDlg('Установка почты', 'Установить Postfix, Dovecot и Mailutils? Займёт 1–3 минуты.',
     async () => {
+      mailInstalling.value = true;
+      let errs = 0;
       for (const n of ['postfix', 'dovecot', 'mailutils']) {
+        if (unmounted) return;
+        mailInstallStep.value = 'Устанавливаю ' + n + '…';
         try { await api('/api/software/install', { method: 'POST', body: { name: n } }); }
-        catch (e) { toastErr(e); return; }
+        catch (e) { errs++; toastErr(e); continue; }
         for (let i = 0; i < 150; i++) {  // ждём завершения фоновой задачи
           await new Promise((r2) => setTimeout(r2, 2000));
           if (unmounted) return;
-          try { const t = await api('/api/packages/task'); if (!t.running) break; } catch (e2) { /* тихо */ }
+          try {
+            const t = await api('/api/packages/task');
+            if (!t.running) break;
+          } catch (e2) { /* тихо */ }
         }
       }
-      toast('Почтовый стек установлен');
-      load();
+      if (unmounted) return;
+      mailInstallStep.value = 'Проверяю установку…';
+      await load();
+      const ok = !!(st.value.postfix_installed && st.value.dovecot_installed);
+      mailInstalling.value = false;
+      mailInstallStep.value = '';
+      if (ok) toast('Почтовый стек установлен');
+      else toast('Почтовый сервер не установился полностью — откройте «Пакеты и обновления», там журнал операций', 'err');
+      if (errs && ok) toast('Часть пакетов не установилась — проверьте журнал операций', 'warn');
     });
 }
 
@@ -177,8 +202,17 @@ onBeforeUnmount(() => { unmounted = true; });
 <template>
   <div v-table>
     <div class="empty" v-if="!loaded">Загрузка…</div>
+    <div v-else-if="loadErr && !data" class="notice err">
+      Не удалось загрузить состояние почты: {{ loadErr }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
 
     <template v-else>
+      <div v-if="mailInstalling" class="notice info" style="display:flex;align-items:center;gap:10px">
+        <span class="spinner"></span>
+        <span>{{ mailInstallStep || 'Устанавливаю почтовые службы…' }}
+          Это может занять 1–3 минуты, страницу можно не закрывать.</span>
+      </div>
       <!-- статус почтового сервера -->
       <div class="card" style="padding:14px">
         <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
@@ -199,7 +233,7 @@ onBeforeUnmount(() => { unmounted = true; });
       <template v-if="!st.postfix_installed || !st.dovecot_installed">
         <div class="notice warn" style="margin-top:12px">Почтовые службы ещё не установлены.</div>
         <div class="row" style="margin-top:10px">
-          <button class="btn primary" @click="mailInstallAll()">
+          <button class="btn primary" :disabled="mailInstalling" @click="mailInstallAll()">
             <UiIcon name="down" :size="15" /> Установить Postfix + Dovecot + Mailutils</button>
         </div>
       </template>
@@ -307,7 +341,8 @@ onBeforeUnmount(() => { unmounted = true; });
     </AppModal>
 
     <!-- ящик создан -->
-    <AppModal :open="boxCreatedOpen" title="Ящик создан" @close="boxCreatedOpen = false">
+    <AppModal :open="boxCreatedOpen" title="Ящик создан"
+              @close="boxCreatedOpen = false; load()">
       <div class="notice ok">Ящик <b>{{ boxCreatedEmail }}</b> создан.</div>
       <div class="field" style="margin-top:10px">
         <label>Пароль (сохраните — повторно не показывается)</label>

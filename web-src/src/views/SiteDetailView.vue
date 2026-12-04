@@ -52,18 +52,21 @@ function setTab(t: string): void {
 
 const siteId = computed(() => Number(route.params.id));
 
-async function load(): Promise<void> {
-  loaded.value = false;
+async function load(silent = false): Promise<void> {
+  // silent=true (после «Сохранить») не размонтирует вкладки и не показывает
+  // «Загрузка…» — иначе локальное состояние вкладок терялось
+  if (!silent) loaded.value = false;
   loadErr.value = '';
-  let d: any, phpData: any;
+  let d: any;
   try {
     d = await api('/api/sites');
-    phpData = await api('/api/php');
   } catch (e) {
     loadErr.value = (e as Error).message || String(e);
     toastErr(e);
     return;
   }
+  // метаданные PHP не критичны для карточки: их сбой не должен скрывать сайт
+  const phpData = await api('/api/php').catch(() => ({ versions: {} }));
   const found = (d.sites || []).find((s: Site) => s.id === siteId.value);
   if (!found) {
     toast('Сайт не найден — обновите список сайтов', 'warn');
@@ -82,7 +85,7 @@ async function siteSave(): Promise<void> {
   try {
     const r = await api('/api/sites/update', { method: 'POST', body: buildSaveBody() });
     toast(r.message);
-    await load();
+    await load(true);
   } catch (e) { toastErr(e); }
   saving.value = false;
 }

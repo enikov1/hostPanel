@@ -127,8 +127,16 @@ class Store:
                 with open(self.path, "r", encoding="utf-8") as f:
                     return json.load(f)
             except Exception as e:  # noqa: BLE001
-                utils.log("Не удалось прочитать state.json (%s), создаю заново"
-                          % e)
+                # не теряем повреждённый файл: сохраняем рядом для разбора
+                broken = self.path + ".corrupt-" + \
+                    utils.now_str().replace(" ", "-").replace(":", "")
+                try:
+                    os.replace(self.path, broken)
+                    utils.log("state.json повреждён (%s); копия: %s — "
+                              "создаю новое состояние" % (e, broken))
+                except OSError:
+                    utils.log("Не удалось прочитать state.json (%s), "
+                              "создаю заново" % e)
         data = self._seed_base()
         if self.demo:
             from . import demo
@@ -162,6 +170,27 @@ class Store:
 
     def _migrate(self):
         """Дозаполняем поля, добавленные в новых версиях панели."""
+        # id сайтов должны быть точны в JavaScript (<= 2^53-1). Раньше
+        # создавались 62-битные id: браузер округлял их, и карточка сайта
+        # открывалась как «не найден». Переназначаем такие id и чиним parent.
+        max_safe = (1 << 53) - 1
+        sites = self.data.get("sites", [])
+        used = {s.get("id") for s in sites}
+        remap = {}
+        for site in sites:
+            old = site.get("id")
+            if not isinstance(old, int) or old <= 0 or old > max_safe:
+                new = 0
+                while not new or new in used:
+                    new = secrets.randbits(52)
+                remap[old] = new
+                used.add(new)
+                site["id"] = new
+        if remap:
+            for site in sites:
+                p = site.get("parent")
+                if p in remap:
+                    site["parent"] = remap[p]
         for site in self.data.get("sites", []):
             site.setdefault("parent", 0)
             site.setdefault("maintenance", False)
@@ -203,8 +232,16 @@ class Store:
             try:
                 with open(self.cred_path, "r", encoding="utf-8") as f:
                     return json.load(f)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001
+                broken = self.cred_path + ".corrupt-" + \
+                    utils.now_str().replace(" ", "-").replace(":", "")
+                try:
+                    os.replace(self.cred_path, broken)
+                except OSError:
+                    broken = ""
+                utils.log("admin.json повреждён (%s)%s — создаю стандартный "
+                          "вход admin/admin" %
+                          (e, "; копия: " + broken if broken else ""))
         # первый запуск: стандартный вход admin/admin; панель после входа
         # сразу предложит заменить пароль на надёжный (must_change_password)
         password = "admin"
@@ -212,12 +249,7 @@ class Store:
         creds = {"login": "admin", "salt": salt,
                  "hash": pbkdf2(password, salt), "created": utils.now_str(),
                  "is_default": True}  # подсказка на экране входа
-        with open(self.cred_path, "w", encoding="utf-8") as f:
-            json.dump(creds, f, ensure_ascii=False, indent=2)
-        try:
-            os.chmod(self.cred_path, 0o600)
-        except OSError:
-            pass
+        self._write_json(self.cred_path, creds)
         pw_file = os.path.join(self.home, "admin.txt")
         with open(pw_file, "w", encoding="utf-8") as f:
             f.write("Логин: admin\nПароль: admin\n\n"
@@ -233,12 +265,30 @@ class Store:
         return creds
 
     # -- сохранение ---------------------------------------------------------
+    def _write_json(self, path, obj, indent=1):
+        """Атомарная запись JSON с правами 0600.
+
+        Раньше admin.json/state.json писались напрямую (и с umask 022):
+        обрыв записи оставлял битый файл, а секреты (пароли БД, токены)
+        были читаемы всем локальным пользователям.
+        """
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=indent)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+
     def save(self):
         with self.lock, _Flock(self.home):
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.path)
+            self._write_json(self.path, self.data, indent=1)
 
     # -- журнал и уведомления ------------------------------------------------
     def notify(self, text, level="info"):

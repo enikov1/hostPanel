@@ -23,6 +23,7 @@ const dlg = ref(false);
 const port = ref('');
 const act = ref('allow');
 const comment = ref('');
+const adding = ref(false);
 
 function isAllow(a: unknown): boolean {
   return String(a).indexOf('allow') >= 0 || a === 'ALLOW';
@@ -48,6 +49,8 @@ function addDlg(): void {
 }
 
 async function add(): Promise<void> {
+  if (adding.value) return;
+  adding.value = true;
   try {
     const r = await api('/api/firewall/add', { method: 'POST', body: {
       port: port.value.trim(), action: act.value,
@@ -57,7 +60,7 @@ async function add(): Promise<void> {
     load();
   } catch (e) {
     toastErr(e);
-  }
+  } finally { adding.value = false; }
 }
 
 onMounted(load);
@@ -117,8 +120,9 @@ onMounted(load);
         </div>
       </div>
       <template #footer>
-        <button class="btn primary" @click="add()">Добавить</button>
-        <button class="btn" @click="dlg = false">Отмена</button>
+        <button class="btn primary" :disabled="adding" @click="add()">
+          {{ adding ? 'Добавляю…' : 'Добавить' }}</button>
+        <button class="btn" :disabled="adding" @click="dlg = false">Отмена</button>
       </template>
     </AppModal>
   </div>

@@ -136,14 +136,22 @@ def _do_update():
     _log("Архив скачан (%d КБ), распаковываю…" %
          (os.path.getsize(archive) // 1024))
     with tarfile.open(archive, "r:gz") as tf:
-        # защита от path traversal: только обычные файлы/папки внутри tmp
-        # (не используем имя target — оно занято путём панели)
+        # защита от path traversal и симлинков: распаковываем ТОЛЬКО
+        # проверенные обычные файлы/папки внутри tmp
+        base_tmp = os.path.realpath(tmp)
+        members = []
         for member in tf.getmembers():
+            if not (member.isfile() or member.isdir()):
+                continue
             member_path = os.path.realpath(os.path.join(tmp, member.name))
-            if not member_path.startswith(os.path.realpath(tmp) + os.sep):
+            if not member_path.startswith(base_tmp + os.sep):
                 raise RuntimeError("подозрительный путь в архиве: "
                                    + member.name)
-        tf.extractall(tmp)
+            members.append(member)
+        try:
+            tf.extractall(tmp, members=members, filter="data")
+        except TypeError:  # Python < 3.12
+            tf.extractall(tmp, members=members)
     src_root = next(os.path.join(tmp, d) for d in os.listdir(tmp)
                     if os.path.isdir(os.path.join(tmp, d)))
     new_panel = os.path.join(src_root, "panel")
@@ -155,6 +163,11 @@ def _do_update():
                    else "")
     _log("Версия в репозитории: %s (установлена %s)"
          % (new_version or "?", config.VERSION))
+    if not new_version or not version_newer(new_version, config.VERSION):
+        # защита от «обновления» на ту же/более старую версию: иначе
+        # кнопка могла откатить панель на что угодно из main
+        raise RuntimeError("в репозитории нет более новой версии — "
+                           "обновление отменено")
 
     # бэкап текущей панели
     stamp = utils.now_str().replace(" ", "_").replace(":", "-")

@@ -2,6 +2,7 @@
 """Службы systemd, планировщик cron и брандмауэр ufw."""
 import os
 import re
+import shlex
 
 from .. import config
 from ..context import CTX, run, have
@@ -178,6 +179,17 @@ def _cronwrap_ensure():
     return path
 
 
+def _panel_cron_cmd(flag):
+    """Команда системной задачи с явным путём к пакету panel.
+
+    cron запускает задачи из /root без PYTHONPATH — `python3 -m panel`
+    падал с «No module named panel», поэтому автобэкап/продление SSL/
+    отчёт молча не работали.
+    """
+    home = shlex.quote(CTX.home or config.DEFAULT_HOME)
+    return "cd %s && PYTHONPATH=%s python3 -m panel %s" % (home, home, flag)
+
+
 def _cron_system_jobs(st):
     """Итоговый список задач, попадающих в crontab: включённые +
     служебные панели (автобэкап, автопродление SSL). Порядок задаёт
@@ -186,16 +198,16 @@ def _cron_system_jobs(st):
     if st["settings"].get("auto_backup_enabled"):
         jobs.append({"expr": st["settings"].get("auto_backup_cron",
                                                 "0 3 * * *"),
-                     "command": "python3 -m panel --cron-backup",
+                     "command": _panel_cron_cmd("--cron-backup"),
                      "comment": "автобэкап"})
     if st["settings"].get("ssl_autorenew_enabled", True):
         jobs.append({"expr": st["settings"].get("ssl_renew_cron",
                                                 "30 3,15 * * *"),
-                     "command": "python3 -m panel --ssl-renew",
+                     "command": _panel_cron_cmd("--ssl-renew"),
                      "comment": "автопродление SSL"})
     if st["settings"].get("weekly_report_enabled"):
         jobs.append({"expr": "0 9 * * 1",
-                     "command": "python3 -m panel --weekly-report",
+                     "command": _panel_cron_cmd("--weekly-report"),
                      "comment": "еженедельный отчёт"})
     return jobs
 

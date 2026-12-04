@@ -61,6 +61,7 @@ const logsDlg = ref(false);
 const logsName = ref('');
 const logText = ref('');
 const logBox = ref<HTMLElement | null>(null);
+let logGen = 0;
 
 async function svcLogs(name: string): Promise<void> {
   logsName.value = name;
@@ -73,11 +74,14 @@ async function svcLogs(name: string): Promise<void> {
 async function svcLogsReload(): Promise<void> {
   const name = logsName.value;
   if (!name) return;
+  const gen = ++logGen;
   logText.value = 'Загрузка…';
   try {
     const r = await api('/api/services/logs?name=' + encodeURIComponent(name) + '&lines=300');
+    if (gen !== logGen) return; // журнал уже переключили на другую службу
     logText.value = (r.lines || []).join('\n') || 'журнал пуст';
   } catch (e: any) {
+    if (gen !== logGen) return;
     logText.value = 'ОШИБКА: ' + (e.message || String(e));
   }
   await nextTick();

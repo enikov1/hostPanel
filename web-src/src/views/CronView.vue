@@ -174,7 +174,13 @@ onUnmounted(() => {
 });
 
 /* ---- сохранение ---- */
-async function cronSave(): Promise<void> {
+const cronSaving = ref(false);
+
+/** Сохраняет расписание и возвращает успех: раньше ошибка проглатывалась,
+ *  а модалка/список показывали, что задача сохранена. */
+async function cronSave(): Promise<boolean> {
+  if (cronSaving.value) return false;
+  cronSaving.value = true;
   try {
     const r = await api('/api/cron/save', { method: 'POST', body: {
       jobs: jobs.value,
@@ -184,12 +190,18 @@ async function cronSave(): Promise<void> {
       ssl_auto_cron: sslAutoCron.value,
     } });
     toast(r.message);
-  } catch (e) { toastErr(e); }
-  loadLastRuns(); // состав/команды задач могли измениться
+    loadLastRuns(); // состав/команды задач могли измениться
+    return true;
+  } catch (e) { toastErr(e); return false; }
+  finally { cronSaving.value = false; }
 }
 
-function toggleJob(i: number, checked: boolean): void {
-  if (jobs.value[i]) { jobs.value[i].enabled = checked; cronSave(); }
+async function toggleJob(i: number, checked: boolean): Promise<void> {
+  const job = jobs.value[i];
+  if (!job) return;
+  const prev = job.enabled;
+  job.enabled = checked;
+  if (!(await cronSave())) job.enabled = prev;
 }
 
 /* ---- создание / редактирование ---- */
@@ -284,11 +296,19 @@ async function saveEdit(): Promise<void> {
     return;
   }
   if (!cmd) { toast('Укажите команду — что именно запускать', 'warn'); return; }
-  const j: CronJob = { expr, command: cmd, comment: fCmt.value.trim(), enabled: true };
+  const prev = jobs.value.map((x) => ({ ...x }));
+  // редактирование отключённой задачи не должно её включать
+  const enabled = editIdx.value >= 0
+    ? !!jobs.value[editIdx.value]?.enabled : true;
+  const j: CronJob = { expr, command: cmd, comment: fCmt.value.trim(), enabled };
   if (editIdx.value >= 0) jobs.value[editIdx.value] = j;
   else jobs.value.push(j);
   draft = null;
-  await cronSave();
+  if (!(await cronSave())) {
+    jobs.value = prev;
+    toast('Задача не сохранена — исправьте ошибку и попробуйте ещё раз', 'err');
+    return;
+  }
   editOpen.value = false;
 }
 
@@ -299,9 +319,10 @@ function del(i: number): void {
   confirmDlg('Удалить задачу?',
     'Задача «' + name + '» больше не будет запускаться по расписанию.',
     async () => {
+      const prev = jobs.value.map((x) => ({ ...x }));
       jobs.value.splice(i, 1);
-      await cronSave();
-      toast('Задача удалена');
+      if (await cronSave()) toast('Задача удалена');
+      else jobs.value = prev;
     });
 }
 
@@ -309,18 +330,21 @@ function del(i: number): void {
 const logOpen = ref(false);
 const logTitle = ref('');
 const logLines = ref<string[] | null>(null);
+let logGen = 0;
 
 function openLog(i: number): void {
+  const gen = ++logGen;
   const j = jobs.value[i] || ({ expr: '', command: '', enabled: false } as CronJob);
   logTitle.value = j.comment || (j.command || '').slice(0, 40);
   logLines.value = null;
   logOpen.value = true;
   api('/api/cron/log?command=' + encodeURIComponent(j.command || ''))
     .then((d) => {
-      if (!logOpen.value) return;
+      // поздний ответ прошлой задачи не должен перетереть новый журнал
+      if (gen !== logGen || !logOpen.value) return;
       logLines.value = (d.lines && d.lines.length) ? d.lines : [];
     })
-    .catch((e) => toastErr(e));
+    .catch((e) => { if (gen === logGen) toastErr(e); });
 }
 
 /* ---- запуск сейчас ---- */
@@ -353,6 +377,12 @@ function openPicker(): void {
   pickerStart.value = vals.length === 1 ? vals[0] : '/var/www';
   editOpen.value = false;
   pickerOpen.value = true;
+}
+
+function onPickerClose(): void {
+  pickerOpen.value = false;
+  // отмена выбора файла возвращает к редактированию, а не закрывает всё
+  editOpen.value = true;
 }
 
 function onPick(p: string): void {
@@ -533,7 +563,7 @@ const tmplOpen = ref(false);
 
   <!-- мини-проводник по файлам сервера -->
   <FilePickerModal :open="pickerOpen" :start="pickerStart"
-                   @close="pickerOpen = false" @pick="onPick" />
+                   @close="onPickerClose" @pick="onPick" />
 
   <!-- журнал запусков -->
   <AppModal :open="logOpen" :title="'Журнал: ' + logTitle" wide @close="logOpen = false">

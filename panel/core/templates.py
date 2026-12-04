@@ -7,6 +7,7 @@
 """
 import os
 import re
+import threading
 
 from .. import config
 from ..context import CTX, run, have
@@ -263,7 +264,17 @@ def site_server_names(site):
     return domain + (" www." + domain if want_www else "")
 
 
+# Один писатель конфигов за раз: фоновое создание сайта и правка карточки
+# иначе могут переплести nginx -t и откаты (один откатит чужой конфиг)
+CONF_LOCK = threading.RLock()
+
+
 def write_site_configs(site, old_domain=None):
+    with CONF_LOCK:
+        return _write_site_configs_impl(site, old_domain)
+
+
+def _write_site_configs_impl(site, old_domain=None):
     """Генерирует конфиги nginx/apache/fpm для сайта (рабочий режим).
     Перед применением проверяет синтаксис, при ошибке откатывает."""
     if CTX.demo:
@@ -306,10 +317,14 @@ def write_site_configs(site, old_domain=None):
     nginx_written = False
     nginx_link_created = False
     old_nginx = None
-    # конфиг nginx нужен всем типам, кроме чистого apache
-    # (static и nginx+node тоже обслуживаются через nginx)
-    if site["webserver"] != "apache":
-        if site["webserver"] == "nginx+node" and \
+    # nginx обслуживает порт 80 для ВСЕХ типов сайтов. Apache работает
+    # backend-сервером на 127.0.0.1:8081, поэтому apache-режимы получают
+    # nginx-конфиг с proxy_pass, а не остаются без vhost на порту 80.
+    if site["webserver"] in ("nginx", "static", "apache",
+                             "nginx+apache", "nginx+node"):
+        if site["webserver"] in ("apache", "nginx+apache"):
+            extra = NGINX_PROXY_LOC.format(port=8081)
+        elif site["webserver"] == "nginx+node" and \
                 site.get("node", {}).get("enabled"):
             extra = NGINX_PROXY_LOC.format(port=site["node"].get("port", 3000))
         elif site.get("php"):
@@ -380,12 +395,15 @@ def write_site_configs(site, old_domain=None):
             if (site.get("perf") or {}).get("http2"):
                 ssl_listen = ssl_listen.replace(
                     "listen 443 ssl;", "listen 443 ssl http2;")
-            # HTTPS обязателен: HTTP-запросы переводятся на https (безопасный
-            # вариант if — только return; ACME-проверки certbot --nginx
-            # выполняются до включения редиректа или временно меняют конфиг)
-            http_redirect = ("    if ($scheme = http) {\n"
-                             "        return 301 https://$host$request_uri;\n"
-                             "    }\n")
+            # Редирект на https ставим только если 443-блок реально
+            # включён: иначе при пропавших файлах сертификата сайт отдавал
+            # 301 на порт, который никто не слушает (сайт полностью ломался).
+            if ssl_listen:
+                # HTTPS обязателен: HTTP-запросы переводятся на https
+                http_redirect = ("    if ($scheme = http) {\n"
+                                 "        return 301 https://$host"
+                                 "$request_uri;\n"
+                                 "    }\n")
         maintenance = ""
         if site.get("maintenance"):
             # страница обслуживания лежит рядом с флагом (туда её пишет
@@ -483,6 +501,13 @@ def write_site_configs(site, old_domain=None):
         ok = False
         errs.append("apache: ошибка синтаксиса, конфиг откачен")
         _restore(apache_conf_path(domain), old_apache)
+        # новый сайт мог успеть получить симлинк sites-enabled — убираем,
+        # иначе apache2ctl configtest падает навсегда уже без нашего конфига
+        if old_apache is None:
+            try:
+                os.remove("/etc/apache2/sites-enabled/%s.conf" % domain)
+            except OSError:
+                pass
     if fpm_written:
         php = site.get("php") or "8.2"
         # бинарник называется php-fpm8.3 (юнит — php8.3-fpm)
@@ -522,6 +547,11 @@ def webserver_reload():
 
 
 def remove_site_configs(site, domain=None):
+    with CONF_LOCK:
+        return _remove_site_configs_impl(site, domain)
+
+
+def _remove_site_configs_impl(site, domain=None):
     domain = domain or site["domain"]
     if CTX.demo:
         return
@@ -673,6 +703,11 @@ def _write_disabled_page(domain):
 
 
 def write_site_disabled(site):
+    with CONF_LOCK:
+        return _write_site_disabled_impl(site)
+
+
+def _write_site_disabled_impl(site):
     """Заглушка «сайт отключён» (HTTP 503) вместо снятия конфига.
 
     Пишет отдельный конфиг-заглушку в sites-enabled (обычным файлом, не
@@ -713,6 +748,11 @@ def write_site_disabled(site):
 
 
 def remove_site_disabled(site):
+    with CONF_LOCK:
+        return _remove_site_disabled_impl(site)
+
+
+def _remove_site_disabled_impl(site):
     """Убирает конфиг-заглушку перед включением сайта."""
     if CTX.demo:
         return

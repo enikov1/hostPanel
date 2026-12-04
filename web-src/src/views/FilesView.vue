@@ -828,8 +828,9 @@ function delSelected(): void {
       const r = await api('/api/files/delete', { method: 'POST',
         body: { paths: items.map((e) => full(e)) } });
       toast(r.message);
-      reload();
     } catch (err) { toastErr(err); }
+    // часть объектов могла удалиться до ошибки — список всё равно обновляем
+    finally { reload(); }
   });
 }
 
@@ -839,10 +840,12 @@ function delPaths(paths: string[], what: string): void {
     try {
       const r = await api('/api/files/delete', { method: 'POST', body: { paths } });
       toast(r.message);
+    } catch (err) { toastErr(err); }
+    finally {
       const par = parentOf(paths[0]);
       if (par !== curPathC.value) refreshTreeNode(par);
       reload();
-    } catch (err) { toastErr(err); }
+    }
   });
 }
 
@@ -939,8 +942,8 @@ async function paste(): Promise<void> {
       { method: 'POST', body: { paths, dest } });
     toast(r.message);
     if (cb.mode === 'cut') clipboard.value = null;
-    reload();
   } catch (e) { toastErr(e); }
+  finally { reload(); }
 }
 
 /* ================= перемещение (drag&drop / move) ================= */
@@ -952,8 +955,12 @@ async function doMove(paths: string[], dest: string): Promise<void> {
     const r = await api('/api/files/move', { method: 'POST',
       body: { paths: ok, dest } });
     toast(r.message);
-    reload();
   } catch (e) { toastErr(e); }
+  finally {
+    // при частичной ошибке перенесённые объекты уже не на старом месте
+    reload();
+    refreshTreeNode(dest);
+  }
 }
 
 /* ================= загрузка файлов ================= */
@@ -993,10 +1000,15 @@ async function onUploadInput(ev: Event): Promise<void> {
   input.value = '';
 }
 
-/** «Загрузить сюда» из контекстного меню дерева. */
-function uploadTo(dest: string): void {
+/** Открыть выбор файлов; dest='' — текущая папка. */
+function uploadClick(dest = ''): void {
   uploadDest.value = dest;
   uploadEl.value?.click();
+}
+
+/** «Загрузить сюда» из контекстного меню дерева. */
+function uploadTo(dest: string): void {
+  uploadClick(dest);
 }
 
 /* ================= drag&drop ================= */
@@ -1160,7 +1172,7 @@ function showCtx(ev: MouseEvent, item: FileItem | null): void {
     items.push({ label: 'Обновить', icon: 'refresh', act: () => reload() });
     items.push({ label: 'Новая папка', icon: 'folder', act: () => newDlgOpen('dir') });
     items.push({ label: 'Новый файл', icon: 'file', act: () => newDlgOpen('file') });
-    items.push({ label: 'Загрузить файлы', icon: 'up', act: () => uploadEl.value?.click() });
+    items.push({ label: 'Загрузить файлы', icon: 'up', act: () => uploadClick() });
     if (clipboard.value && clipboard.value.paths.length) {
       items.push({ label: '', sep: true, act: () => { /* разделитель */ } });
       items.push({ label: 'Вставить (' + clipboard.value.paths.length + ')',
@@ -1306,9 +1318,10 @@ onBeforeUnmount(() => {
             <UiIcon name="folder" :size="14" /> Папка</button>
           <button class="btn sm" @click="newDlgOpen('file')">
             <UiIcon name="plus" :size="14" /> Файл</button>
-          <button class="btn sm" @click="uploadEl?.click()">
+          <button class="btn sm" @click="uploadClick()">
             <UiIcon name="up" :size="14" /> Загрузить</button>
-          <input ref="uploadEl" type="file" multiple class="hidden" @change="onUploadInput">
+          <input ref="uploadEl" type="file" multiple class="hidden"
+                 @change="onUploadInput" @cancel="uploadDest = ''">
           <button class="btn sm" :disabled="!sel.size" @click="downloadSelected()">
             <UiIcon name="down" :size="14" /> Скачать</button>
           <button class="btn sm" :disabled="!clipboard" @click="paste()">

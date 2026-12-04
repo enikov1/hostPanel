@@ -250,10 +250,16 @@ def _ensure_apt_lists():
     st = CTX.store.data.get("packages", {})
     if not st.get("apt_updated"):
         _task_log("apt-get update…")
-        run(["apt-get", "update"], timeout=600, as_root=True)
-        CTX.store.data.setdefault("packages", {})[
-            "apt_updated"] = utils.now_str()
-        CTX.store.save()
+        code, _out, err = run(["apt-get", "update"], timeout=600,
+                              as_root=True)
+        if code == 0:
+            CTX.store.data.setdefault("packages", {})[
+                "apt_updated"] = utils.now_str()
+            CTX.store.save()
+        else:
+            # при сбое сети индекс не считаем обновлённым — повторим позже
+            _task_log("apt-get update не удался: %s"
+                      % ((err or _out or "")[:200]))
 
 
 def _task_log(line):
@@ -272,10 +278,13 @@ def _run_steps(steps, label):
 def _available_apt(pkgs):
     """Разделяет список пакетов на (доступные, отсутствующие в apt)."""
     present, missing = [], []
+    import re
     for p in pkgs:
         code, out, _ = run(["apt-cache", "policy", p], timeout=30)
-        if code == 0 and ("Кандидат" in (out or "")
-                          or "Candidate" in (out or "")):
+        m = re.search(r"(?:Кандидат|Candidate):\s*(\S+)", out or "")
+        cand = m.group(1) if m else ""
+        # «Candidate: (none)» значит пакет известен, но установить его нельзя
+        if code == 0 and cand and cand not in ("(none)", "нет"):
             present.append(p)
         else:
             missing.append(p)

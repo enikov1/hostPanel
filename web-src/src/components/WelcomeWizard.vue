@@ -21,7 +21,13 @@ watch(() => props.open, (v) => { if (v) loadTotp(); });
 async function loadTotp(): Promise<void> {
   let done2fa = false;
   try { done2fa = (await api('/api/totp/status')).enabled; } catch (e) { /* noop */ }
-  if (!done2fa) {
+  if (done2fa) {
+    // 2FA уже включена (например, включили в прошлый заход) — не
+    // показываем старый секрет и кнопку «Включить»
+    tfa.value = null;
+    qrSvg.value = '';
+    session.wizard2fa = null;
+  } else {
     try {
       session.wizard2fa = await api('/api/totp/setup');
       tfa.value = session.wizard2fa;
@@ -44,6 +50,8 @@ async function enable2fa(): Promise<void> {
     });
     toast('Двухфакторная защита включена. При следующем входе нужен код из приложения');
     session.wizard2fa = null;
+    tfa.value = null;
+    try { localStorage.setItem('hp_wizard_done', '1'); } catch (e) { /* noop */ }
     emit('close');
   } catch (e) { toastErr(e); } finally { busy.value = false; }
 }
@@ -58,12 +66,14 @@ function done(createSite?: boolean): void {
 import { useRouter } from 'vue-router';
 const router = useRouter();
 function routerToSites(): void {
-  router.push('/sites?create=1');
+  // SitesView открывает мастер по ?wizard=1, а не ?create=1
+  router.push('/sites?wizard=1');
 }
 </script>
 
 <template>
-  <AppModal :open="open" title="Добро пожаловать в HostPanel!" :wide="true">
+  <AppModal :open="open" title="Добро пожаловать в HostPanel!" :wide="true"
+            @close="done()">
     <div class="notice ok">Панель готова к работе. Два коротких шага — и всё под защитой.</div>
     <template v-if="tfa">
       <div class="kv" style="margin-bottom:6px"><b>Шаг 1</b>
