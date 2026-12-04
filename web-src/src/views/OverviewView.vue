@@ -123,6 +123,15 @@ function diskBar(): string {
   const p = m.value?.disk.percent ?? 0;
   return p > 90 ? 'err' : p > 75 ? 'warn' : 'ok';
 }
+/** Скорость сети: малые значения — в Кбит/с, чтобы не показывать «0,0». */
+function netText(n: any): string {
+  if (!n || n.available === false) return '—';
+  const a = Number(n.in_mbit) || 0;
+  const b = Number(n.out_mbit) || 0;
+  if (Math.max(a, b) >= 1) return a.toFixed(1) + ' / ' + b.toFixed(1) + ' Мбит/с';
+  return Math.round(a * 1000) + ' / ' + Math.round(b * 1000) + ' Кбит/с';
+}
+
 function svcPillCls(s: SvcInfo): string {
   return s.state === 'active' ? 'ok' : s.state === 'inactive' ? 'gray' : 'err';
 }
@@ -171,8 +180,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
         <StatCard ic="archive" cls="c3" :val="(m?.disk.percent ?? 0) + '%'"
                   :label="'Диск занят (' + fmtSize(m?.disk.used) + ' из ' + fmtSize(m?.disk.total) + ')'"
                   :bar-pct="m?.disk.percent ?? 0" :bar-cls="diskBar()" />
-        <StatCard ic="activity" cls="c4"
-                  :val="(m?.net.in_mbit ?? 0) + ' / ' + (m?.net.out_mbit ?? 0) + ' Мбит/с'"
+        <StatCard ic="activity" cls="c4" :val="netText(m?.net)"
                   label="Сеть (вход / выход)" :bar-pct="null" />
       </div>
 

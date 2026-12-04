@@ -49,8 +49,11 @@ def _metrics_impl():
                         "percent": round(ram_used / 16_000_000_000 * 100, 1)},
                 "disk": {"total": 480 * 1024 ** 3, "used": 298 * 1024 ** 3,
                          "percent": 62.1},
-                "net": {"in_mbit": round(m["net_in"], 1),
-                        "out_mbit": round(m["net_out"], 1)},
+                "net": {"in_mbit": round(m["net_in"], 2),
+                        "out_mbit": round(m["net_out"], 2),
+                        "in_bps": int(m["net_in"] * 125000),
+                        "out_bps": int(m["net_out"] * 125000),
+                        "available": True, "interfaces": 1},
                 "hist": m["hist"][-60:]}
         m["hist"].append(data["cpu"])
         m["hist"] = m["hist"][-60:]
@@ -86,25 +89,46 @@ def _metrics_impl():
             if disk["total"] else 0
     except OSError:
         disk = {"total": 0, "used": 0, "percent": 0}
-    net = {"in_mbit": 0.0, "out_mbit": 0.0}
+    net = {"in_mbit": 0.0, "out_mbit": 0.0, "in_bps": 0, "out_bps": 0,
+           "available": False, "interfaces": 0}
     try:
         rx = tx = 0
+        ifaces = 0
         with open("/proc/net/dev") as f:
             for line in f.readlines()[2:]:
                 parts = line.split(":")
-                if parts[0].strip() == "lo":
+                if len(parts) < 2:
+                    continue
+                name = parts[0].strip()
+                # служебные/виртуальные интерфейсы: их трафик дублирует
+                # основной (docker/veth/bridge) или не является внешним
+                if name == "lo" or name.startswith(
+                        ("docker", "veth", "br-", "virbr", "tun", "tap",
+                         "wg", "zt", "tailscale", "cni", "flannel")):
                     continue
                 vals = parts[1].split()
+                if len(vals) < 9:
+                    continue
                 rx += int(vals[0])
                 tx += int(vals[8])
+                ifaces += 1
         t = time.time()
-        if m["prev_net"] and t - m["prev_t"] > 0.5:
-            dt_ = t - m["prev_t"]
-            net["in_mbit"] = round((rx - m["prev_net"][0]) * 8 / dt_ / 1e6, 1)
-            net["out_mbit"] = round((tx - m["prev_net"][1]) * 8 / dt_ / 1e6, 1)
+        net["interfaces"] = ifaces
+        prev = m.get("prev_net")
+        dt_ = t - m.get("prev_t", 0)
+        if prev is not None and dt_ > 0.5 and ifaces:
+            # отрицательная дельта = счётчик сбросился/переполнился
+            drx = max(0, rx - prev[0])
+            dtx = max(0, tx - prev[1])
+            net["in_bps"] = int(drx / dt_)
+            net["out_bps"] = int(dtx / dt_)
+            # 2 знака: при трафике < 0,1 Мбит/с старое округление давало 0,0
+            net["in_mbit"] = round(drx * 8 / dt_ / 1e6, 2)
+            net["out_mbit"] = round(dtx * 8 / dt_ / 1e6, 2)
+            net["available"] = True
         m["prev_net"] = (rx, tx)
         m["prev_t"] = t
-    except (OSError, IndexError):
+    except (OSError, IndexError, ValueError):
         pass
     load = [0, 0, 0]
     try:
