@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /* Модальное окно: телепорт в body, слоты body/footer, ширины и блокировка.
    Закрытие: клик по фону, крестик или Escape (пока окно открыто). */
-import { watch, onBeforeUnmount } from 'vue';
+import { computed, watch, onBeforeUnmount } from 'vue';
+import { newModalId, openModal, closeModal, isTopModal, modalZ } from '../lib/modal';
 
 const props = withDefaults(defineProps<{
   open: boolean;
@@ -14,10 +15,10 @@ import UiIcon from './UiIcon.vue';
 
 const emit = defineEmits<{ close: [] }>();
 
-/* Стек открытых модалок: Escape должен закрывать только верхнюю,
-   иначе один Esc закрывал и диалог, и подтверждение под ним. */
-const modalStack: symbol[] = [];
-const uid = Symbol('modal');
+/* Стек открытых модалок: z-index и Escape считаются по общему порядку
+   открытия, иначе окно, открытое позже, могло оказаться под другим. */
+const uid = newModalId();
+const zIndex = computed(() => modalZ(uid));
 
 function close(): void {
   if (props.locked) return;
@@ -29,27 +30,30 @@ function close(): void {
    редактора: там Esc закрывает только её, а не всё окно. */
 function onKey(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || !props.open) return;
-  if (modalStack[modalStack.length - 1] !== uid) return;
+  if (!isTopModal(uid)) return;
   const t = e.target as HTMLElement | null;
   if (t && t.closest && t.closest('.find-bar')) return;
   e.stopPropagation();
   close();
 }
 
+function closeFromBackdrop(): void {
+  // клик по фону закрывает только верхнюю модалку
+  if (isTopModal(uid)) close();
+}
+
 watch(() => props.open, (v) => {
-  const i = modalStack.indexOf(uid);
   if (v) {
-    if (i < 0) modalStack.push(uid);
+    openModal(uid);
     document.addEventListener('keydown', onKey, true);
   } else {
-    if (i >= 0) modalStack.splice(i, 1);
+    closeModal(uid);
     document.removeEventListener('keydown', onKey, true);
   }
 }, { immediate: true });
 
 onBeforeUnmount(() => {
-  const i = modalStack.indexOf(uid);
-  if (i >= 0) modalStack.splice(i, 1);
+  closeModal(uid);
   document.removeEventListener('keydown', onKey, true);
 });
 </script>
@@ -57,7 +61,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="open" class="modals-root" :class="{ open: open }"
-         @mousedown.self="close()">
+         :style="{ zIndex: zIndex }" @mousedown.self="closeFromBackdrop()">
       <div class="modal" :class="wide === 'xwide' ? 'xwide' : wide ? 'wide' : ''">
         <div class="modal-h">
           {{ title }}
@@ -82,7 +86,7 @@ onBeforeUnmount(() => {
 
 <style>
 /* корневой оверлей — тот же класс, что и в прежней вёрстке */
-.modals-root { position: fixed; inset: 0; z-index: 100; display: none;
+.modals-root { position: fixed; inset: 0; z-index: 200; display: none;
   align-items: flex-start; justify-content: center;
   background: rgba(20, 30, 45, .45); backdrop-filter: blur(2px);
   overflow-y: auto; padding: 7vh 16px 30px; }
