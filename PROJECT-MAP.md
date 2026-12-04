@@ -76,6 +76,11 @@
   `<docroot>/public/pma` (права www-data сохраняются).
 - URL pma больше не содержит `:8081` для apache-сайтов: публичный порт
   обслуживает nginx.
+- **2.24.8**: location `/pma/` использует `alias <реальный root>/pma/`
+  и явный `SCRIPT_FILENAME $request_filename` — pma больше не зависит от
+  `root` сайта и от того, куда смотрит фронт-контроллер. `_docroot()`
+  дополнительно распознаёт движки с `public/index.php` даже без флага
+  `engine_cld`. Конфиг pma перегенерируется при `config_v < 3`.
 - Если панель ещё 2.23.2, вручную на сервере:
   `mv /var/www/kinograt.net/public_html/pma /var/www/kinograt.net/public_html/public/pma && chown -R www-data:www-data /var/www/kinograt.net/public_html/public/pma && systemctl reload nginx`
   (путь подставить свой; для не-Omro сайтов переносить не нужно).

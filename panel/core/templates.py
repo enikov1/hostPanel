@@ -63,22 +63,29 @@ NGINX_PHP_LOC = """    location ~ \\.php$ {{
 
 PMA_PROTECT_LOC = """    # --- HostPanel: защита phpMyAdmin (basic auth) ---
     location ^~ /pma/ {{
+        alias {pma_dir}/;
+        index index.php;
         auth_basic "phpMyAdmin";
         auth_basic_user_file {htpasswd};
         location ~ \\.php$ {{
-            include snippets/fastcgi-php.conf;
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $request_filename;
+            fastcgi_param SCRIPT_NAME $uri;
             fastcgi_pass unix:/run/php/php{php}-fpm{pool_suffix}.sock;
         }}
     }}
 """
 
 # Без basic-auth, но с явным location: фронт-контроллер сайта (Omro/WordPress)
-# не должен перехватывать /pma/
+# не должен перехватывать /pma/. alias фиксирует папку pma независимо от root.
 PMA_OPEN_LOC = """    # --- HostPanel: phpMyAdmin ---
     location ^~ /pma/ {{
+        alias {pma_dir}/;
         index index.php;
         location ~ \\.php$ {{
-            include snippets/fastcgi-php.conf;
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $request_filename;
+            fastcgi_param SCRIPT_NAME $uri;
             fastcgi_pass unix:/run/php/php{php}-fpm{pool_suffix}.sock;
         }}
     }}
@@ -349,14 +356,17 @@ def _write_site_configs_impl(site, old_domain=None):
         # сам сайт вместо phpMyAdmin). Auth — только если включена защита.
         pma_app = (site.get("apps") or {}).get("pma")
         if pma_app and site.get("php") and site["webserver"] == "nginx":
+            pma_dir = os.path.join(docroot, "pma")
             if pma_app.get("protected"):
                 extra = PMA_PROTECT_LOC.format(
+                    pma_dir=pma_dir,
                     htpasswd=os.path.join(
                         config.PMA_HTPASSWD_DIR,
                         "%s.htpasswd" % pool_name(site["domain"])),
                     php=site["php"], pool_suffix=_pool_suffix(site)) + extra
             else:
                 extra = PMA_OPEN_LOC.format(
+                    pma_dir=pma_dir,
                     php=site["php"], pool_suffix=_pool_suffix(site)) + extra
         # --- сниппеты из «библиотеки» сайта ---
         snip = site.get("snippets") or {}

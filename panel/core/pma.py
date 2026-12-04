@@ -48,6 +48,10 @@ def _docroot(site):
     p = _base_docroot(site)
     if site.get("engine_cld"):
         return os.path.join(p, "public")
+    # страховка: движок мог не отметить engine_cld, но фронт-контроллер
+    # лежит в public/ — тогда реальный корень всё равно public
+    if os.path.isfile(os.path.join(p, "public", "index.php")):
+        return os.path.join(p, "public")
     return p
 
 
@@ -58,12 +62,12 @@ def _ensure_pma_config(site):
     перехватывать /pma/, а у unprotected-pma location вообще не создавался.
     """
     info = (site.get("apps") or {}).get("pma")
-    if not info or info.get("config_v", 0) >= 2:
+    if not info or info.get("config_v", 0) >= 3:
         return
     from . import templates
     okc, err = templates.write_site_configs(site)
     if okc:
-        info["config_v"] = 2
+        info["config_v"] = 3
         CTX.store.save()
     else:
         _task_log("phpMyAdmin: конфиг сайта не обновлён: %s" % err)
@@ -75,7 +79,7 @@ def _migrate_legacy_pma(site):
     Нужен для установок до 2.24.3, иначе уже установленный pma остаётся
     недоступным по /pma/.
     """
-    if not site.get("engine_cld"):
+    if _docroot(site) == _base_docroot(site):
         return
     old = os.path.join(_base_docroot(site), "pma")
     new = os.path.join(_docroot(site), "pma")
@@ -275,7 +279,7 @@ def install(site_domain, protect=True, password=""):
                 site.setdefault("apps", {})["pma"] = {
                     "protected": protect and not prot_err,
                     "user": "pma", "password": pw,
-                    "version": PMA_VERSION, "config_v": 2,
+                    "version": PMA_VERSION, "config_v": 3,
                     "ts": utils.now_str()}
                 CTX.store.save()
             ssl = (site.get("ssl") or {}).get("kind", "none")
