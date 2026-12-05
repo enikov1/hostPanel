@@ -144,7 +144,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div>
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
     <div v-else-if="err" class="empty">нет данных: {{ err }}</div>
     <template v-else-if="st">
       <!-- фильтры -->

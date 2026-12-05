@@ -79,7 +79,7 @@ async function saveConf(): Promise<void> {
     </div>
     <div class="notice info" style="margin-bottom:10px">Перед сохранением панель проверяет конфиг (nginx -t / apachectl configtest / правила php.ini). При ошибке файл откатывается.</div>
 
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
     <div v-else-if="loadErr" class="notice err">{{ loadErr }}</div>
     <template v-else>
       <div class="faint mono" style="font-size:11.5px;margin-bottom:6px">{{ confPath }}</div>

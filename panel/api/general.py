@@ -8,6 +8,7 @@ import time
 from ..context import CTX
 from .. import utils
 from ..config import SESSION_TTL
+from ..core import systeminfo
 from .router import get, post, ok, err, done
 
 _METRICS = {"cpu": 12.0, "prev_net": None, "prev_t": 0.0, "prev_stat": None,
@@ -36,19 +37,28 @@ def _metrics_impl():
         m["hist"].insert(0, m["cpu"])
     if CTX.demo:
         import random
+        syssum = systeminfo.summary()
         m["cpu"] = min(96.0, max(3.0, m["cpu"] + random.uniform(-6, 5.5)))
-        ram_used = 6_100_000_000 + random.randint(-400_000_000, 400_000_000)
-        load = [round(m["cpu"] / 100 * 8 * random.uniform(0.7, 1.1), 2),
-                round(m["cpu"] / 100 * 8 * 0.8, 2),
-                round(m["cpu"] / 100 * 8 * 0.6, 2)]
+        cores = syssum["cores"]
+        load = [round(m["cpu"] / 100 * cores * random.uniform(0.7, 1.1), 2),
+                round(m["cpu"] / 100 * cores * 0.8, 2),
+                round(m["cpu"] / 100 * cores * 0.6, 2)]
         m["net_in"] = max(0.05, m["net_in"] + random.uniform(-8, 8.5))
         m["net_out"] = max(0.05, m["net_out"] + random.uniform(-6, 6.5))
-        data = {"cpu": round(m["cpu"], 1), "cores": 8, "load": load,
-                "uptime_sec": 4_063_000,
-                "ram": {"total": 16_000_000_000, "used": ram_used,
-                        "percent": round(ram_used / 16_000_000_000 * 100, 1)},
-                "disk": {"total": 480 * 1024 ** 3, "used": 298 * 1024 ** 3,
-                         "percent": 62.1},
+        ram = dict(syssum["ram"])
+        ram["used"] = min(ram["total"], max(0, ram["used"] +
+                                            random.randint(-200_000_000,
+                                                           200_000_000)))
+        ram["percent"] = round(ram["used"] * 100.0 / ram["total"], 1) \
+            if ram["total"] else 0
+        disk = {"total": syssum["disk_total"], "used": syssum["disk_used"],
+                "percent": syssum["disk_percent"]}
+        data = {"cpu": round(m["cpu"], 1), "cores": cores, "load": load,
+                "cpu_model": syssum["cpu_model"],
+                "cpu_mhz": syssum["cpu_mhz"],
+                "os": syssum["os"], "swap": syssum["swap"],
+                "processes": syssum["processes"], "disks": syssum["disks"],
+                "uptime_sec": 975000, "ram": ram, "disk": disk,
                 "net": {"in_mbit": round(m["net_in"], 2),
                         "out_mbit": round(m["net_out"], 2),
                         "in_bps": int(m["net_in"] * 125000),
@@ -143,10 +153,15 @@ def _metrics_impl():
     except (OSError, ValueError):
         pass
     cores = os.cpu_count() or 1
+    syssum = systeminfo.summary()
     m["hist"].append(m["cpu"])
     m["hist"] = m["hist"][-60:]
     return {"cpu": m["cpu"], "cores": cores, "load": load,
             "uptime_sec": uptime, "ram": ram, "disk": disk, "net": net,
+            "cpu_model": syssum["cpu_model"],
+            "cpu_mhz": syssum["cpu_mhz"],
+            "swap": syssum["swap"], "processes": syssum["processes"],
+            "os": syssum["os"], "disks": syssum["disks"],
             "hist": list(m["hist"])}
 
 
@@ -480,6 +495,8 @@ def search(handler, qs):
          "файлы файловый менеджер загрузить"),
         ("Сайты: создать и настроить", "/sites",
          "сайты домен создать поддомен"),
+        ("IP-адреса и привязка сайтов", "/ips",
+         "ip адрес nat пул привязка listen интерфейс"),
     )
     for title, path, keys in actions:
         if q in title.lower() or q in keys:
@@ -496,6 +513,7 @@ def search(handler, qs):
             ("software", "Установка ПО", "php nginx apache redis"),
             ("packages", "Пакеты и обновления", "apt обновления модули"),
             ("firewall", "Брандмауэр", "порты ufw файрвол"),
+            ("ips", "IP-адреса", "ip адрес nat пул привязка"),
             ("settings", "Настройки", "пароль тема уведомления 2fa"),
             ("term", "Командная строка", "терминал shell")):
         if q in title.lower() or q in desc:

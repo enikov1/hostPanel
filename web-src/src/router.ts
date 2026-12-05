@@ -1,4 +1,5 @@
 /* ============ Роутер: реальные URL вместо #решётки ============ */
+import { ref } from 'vue';
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { me } from './stores';
 
@@ -33,6 +34,8 @@ export const NAV: NavItem[] = [
     d: 'Управление сертификатами всех сайтов' },
   { path: '/cron', t: 'Планировщик', ic: 'clock', g: 'Ваш проект',
     d: 'Задания по расписанию' },
+  { path: '/ips', t: 'IP-адреса', ic: 'globe', g: 'Система',
+    d: 'Адреса сервера, NAT и привязка сайтов' },
   { path: '/software', t: 'Установка ПО', ic: 'pkg', g: 'Система',
     d: 'PHP, базы данных и другие программы' },
   { path: '/software/settings', t: 'Настройки ПО', ic: 'gear', g: 'Система',
@@ -81,6 +84,9 @@ const routes: RouteRecordRaw[] = [
   { path: '/cron', name: 'cron',
     component: () => import('./views/CronView.vue'),
     meta: { t: 'Планировщик', d: 'Задания по расписанию' } },
+  { path: '/ips', name: 'ips',
+    component: () => import('./views/IpsView.vue'),
+    meta: { t: 'IP-адреса', d: 'Адреса сервера, NAT и привязка сайтов' } },
   { path: '/software', name: 'software',
     component: () => import('./views/SoftwareView.vue'),
     meta: { t: 'Установка ПО', d: 'PHP, базы данных и другие программы' } },
@@ -108,6 +114,19 @@ export const router = createRouter({
   scrollBehavior() { return { top: 0 }; },
 });
 
+/** Идёт загрузка раздела (ленивый chunk / навигация) — для индикатора. */
+export const routeLoading = ref(false);
+
+router.beforeEach(() => {
+  routeLoading.value = true;
+  return true;
+});
+router.afterEach(() => {
+  // небольшая задержка убирает мигание полосы на мгновенных переходах
+  setTimeout(() => { routeLoading.value = false; }, 220);
+});
+router.onError(() => { routeLoading.value = false; });
+
 /** Простой режим скрывает экспертные разделы. */
 export function navVisible(): NavItem[] {
   return NAV.filter((n) => !n.expert || me.expert);
@@ -122,6 +141,8 @@ const NAV_ALIAS: Record<string, string> = {
   certs: '/certificates',
   swset: '/software/settings',
   software_settings: '/software/settings',
+  ip: '/ips',
+  ips: '/ips',
 };
 
 /** Для поиска/редиректов: путь раздела по его прежнему id. */

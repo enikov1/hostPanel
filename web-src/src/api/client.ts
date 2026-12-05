@@ -1,4 +1,5 @@
 /* ============ API-клиент: fetch + JSON + обработка ошибок ============ */
+import { beginBusy, endBusy, busyLabel } from '../lib/busy';
 
 /** Хук «сессия истекла» — регистрируется в App.vue (переход на экран входа). */
 let onUnauthorized: (() => void) | null = null;
@@ -49,16 +50,26 @@ export async function api(path: string, opts: ApiOptions = {}): Promise<any> {
     (init.headers as Record<string, string>)['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);
   }
-  const r = await fetch(path, init);
-  return handleResponse(r);
+  beginBusy(busyLabel(path));
+  try {
+    const r = await fetch(path, init);
+    return await handleResponse(r);
+  } finally {
+    endBusy();
+  }
 }
 
 /** POST multipart/form-data (загрузка файлов, импорт). */
 export async function apiForm(path: string, fd: FormData): Promise<any> {
-  const r = await fetch(path, { method: 'POST', body: fd });
-  const j = await handleResponse(r);
-  if (!j.ok) throw new ApiError(j.error || 'ошибка запроса');
-  return j;
+  beginBusy(busyLabel(path));
+  try {
+    const r = await fetch(path, { method: 'POST', body: fd });
+    const j = await handleResponse(r);
+    if (!j.ok) throw new ApiError(j.error || 'ошибка запроса');
+    return j;
+  } finally {
+    endBusy();
+  }
 }
 
 /** Скачивание файла через API с проверкой ошибок. */

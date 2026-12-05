@@ -61,6 +61,7 @@ export const siteState = reactive({
   f_webserver: '',
   f_enabled: true,
   f_www: false,
+  f_ip: '',
   f_php: '',
   f_php_modules: [] as string[],
   f_fpm: { pm: 'dynamic', max_children: 10, start_servers: 3 },
@@ -83,6 +84,7 @@ export function fillSiteState(s: Site, phpData: { versions: Record<string, strin
   siteState.f_webserver = s.webserver;
   siteState.f_enabled = !!s.enabled;
   siteState.f_www = !!s.www;
+  siteState.f_ip = s.ip || '';
   siteState.f_php = s.php || '';
   siteState.f_php_modules = [...(s.php_modules || [])];
   siteState.f_fpm = {
@@ -122,6 +124,7 @@ export function buildSaveBody(): Record<string, unknown> {
     id: s.id,
     www: siteState.f_www,
     webserver: ws,
+    ip: siteState.f_ip,
     enabled: siteState.f_enabled,
     php: isStatic ? '' : siteState.f_php,
     php_modules: [...siteState.f_php_modules],

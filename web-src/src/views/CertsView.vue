@@ -97,7 +97,7 @@ function delCert(s: Site): void {
 
 <template>
   <div v-table>
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
 
     <template v-else>
       <div v-if="busy !== null" class="notice info" style="display:flex;align-items:center;gap:10px">

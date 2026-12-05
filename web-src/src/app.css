@@ -269,6 +269,11 @@ html[data-theme="dark"] .logbox{background:#0a0f1a}
 .notice.info{background:var(--info-s);color:var(--info);border-color:rgba(51,147,255,.25)}
 .notice.ok{background:var(--ok-s);color:var(--ok-d);border-color:rgba(14,200,145,.3)}
 .empty{padding:40px 10px;text-align:center;color:var(--faint);font-size:13.5px}
+/* заглушка загрузки с индикатором: видно, что панель ждёт сервер */
+.empty.loading::before{content:"";display:inline-block;width:16px;height:16px;
+  margin-right:9px;vertical-align:-3px;border-radius:50%;
+  border:2px solid var(--border);border-top-color:var(--primary);
+  animation:hp-rotate .8s linear infinite}
 .progress{height:8px;border-radius:4px;background:var(--sel);overflow:hidden}
 .progress i{display:block;height:100%;background:var(--primary);transition:width .3s;border-radius:4px}
 .spinner{width:16px;height:16px;flex-shrink:0;border-radius:50%;

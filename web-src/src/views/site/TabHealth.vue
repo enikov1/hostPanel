@@ -37,7 +37,7 @@ onMounted(load);
 
 <template>
   <div>
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
     <div v-else-if="err" class="empty">{{ err }}</div>
     <template v-else-if="h">
       <div class="grid g4" style="margin-bottom:12px">

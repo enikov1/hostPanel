@@ -5,7 +5,22 @@ from .. import config
 from ..context import CTX
 from ..core import packages, services, confeditor, nodejs, software, ioncube
 from ..core import pma as pma_mod
+from ..core import systeminfo
 from .router import get, post, ok, err, done
+
+
+@get("/api/system/info")
+def system_info(handler, qs):
+    """Детальная информация о системе: CPU, память, swap, диски,
+    процессы, сетевые интерфейсы (для блока «Информация о системе»)."""
+    return ok(**systeminfo.details())
+
+
+@get("/api/system/processes")
+def system_processes(handler, qs):
+    """Топ процессов по CPU — для окна «Подробнее»."""
+    return ok(processes=systeminfo.top_processes(20),
+              total=systeminfo.process_count())
 
 
 @get("/api/apps")

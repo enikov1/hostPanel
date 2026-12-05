@@ -3,9 +3,10 @@
    колокольчиком уведомлений, темой и выходом. */
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { NAV, navVisible, navPath } from '../router';
+import { NAV, navVisible, navPath, routeLoading } from '../router';
 import { me } from '../stores';
 import { api } from '../api/client';
+import { busy } from '../lib/busy';
 import { toggleTheme, currentTheme } from '../lib/theme';
 import UiIcon from '../components/UiIcon.vue';
 
@@ -41,6 +42,38 @@ const navItems = computed(() => {
 });
 
 watch(() => route.path, () => { navOpen.value = false; });
+
+/* ---- индикаторы загрузки ----
+   Тонкая полоса сверху — любой API-запрос; центральная плашка —
+   только если переход по разделу действительно задерживается. */
+const busyVisible = ref(false);
+let busyTimer: ReturnType<typeof setTimeout> | null = null;
+watch(() => busy.count, (n) => {
+  if (n > 0) {
+    if (!busyTimer) {
+      busyTimer = setTimeout(() => {
+        busyTimer = null;
+        busyVisible.value = busy.count > 0;
+      }, 300);
+    }
+  } else {
+    if (busyTimer) { clearTimeout(busyTimer); busyTimer = null; }
+    busyVisible.value = false;
+  }
+});
+
+const navSlow = ref(false);
+let navTimer: ReturnType<typeof setTimeout> | null = null;
+watch(routeLoading, (v) => {
+  if (v) {
+    if (!navTimer) {
+      navTimer = setTimeout(() => { navTimer = null; navSlow.value = true; }, 350);
+    }
+  } else {
+    if (navTimer) { clearTimeout(navTimer); navTimer = null; }
+    navSlow.value = false;
+  }
+});
 
 /* ---- колокольчик ---- */
 const unread = ref(0);
@@ -202,6 +235,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('hp-notifications-cleared', onNoticesCleared);
   if (bellTimer.value) clearInterval(bellTimer.value);
   if (gsTimer) { clearTimeout(gsTimer); gsTimer = null; }
+  if (busyTimer) { clearTimeout(busyTimer); busyTimer = null; }
+  if (navTimer) { clearTimeout(navTimer); navTimer = null; }
 });
 </script>
 
@@ -233,6 +268,13 @@ onBeforeUnmount(() => {
     </aside>
     <div id="nav-back" :class="{ on: navOpen }" @click="navOpen = false"></div>
     <div id="main">
+      <!-- полоса активности API и ожидание загрузки раздела -->
+      <div class="hp-progress" :class="{ on: busyVisible }" :title="busy.label">
+        <i></i>
+      </div>
+      <div v-if="navSlow" class="route-wait">
+        <span class="spinner"></span> Загрузка раздела…
+      </div>
       <header id="topbar">
         <button class="btn icon" title="Меню" @click="navOpen = !navOpen">
           <UiIcon name="menu" :size="17" />
@@ -329,6 +371,29 @@ onBeforeUnmount(() => {
   padding: 0 4px; box-shadow: 0 0 0 2px var(--panel);
 }
 .bell-badge.stale { background: var(--muted, #71839e); }
+/* тонкая полоса активности API — не мигает на быстрых запросах */
+.hp-progress {
+  position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 400;
+  pointer-events: none; opacity: 0; transition: opacity .2s;
+}
+.hp-progress.on { opacity: 1; }
+.hp-progress i {
+  display: block; width: 35%; height: 100%;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  animation: hp-bar 1.1s ease-in-out infinite;
+}
+@keyframes hp-bar {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(390%); }
+}
+.route-wait {
+  position: fixed; top: 72px; left: 50%; transform: translateX(-50%);
+  z-index: 140; display: flex; align-items: center; gap: 9px;
+  padding: 9px 16px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--border);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .2);
+  color: var(--text); font-size: 13px;
+}
 .gs-wrap { position: relative; }
 .gs-drop {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;

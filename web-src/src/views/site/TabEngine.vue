@@ -193,7 +193,7 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); });
 
 <template>
   <div>
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
 
     <!-- установка идёт -->
     <div v-else-if="running" class="card">

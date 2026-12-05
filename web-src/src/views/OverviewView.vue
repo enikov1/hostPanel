@@ -9,8 +9,10 @@ import { drawLine, cssVar } from '../lib/charts';
 import { me } from '../stores';
 import StatCard from '../components/StatCard.vue';
 import UiIcon from '../components/UiIcon.vue';
+import AppModal from '../components/AppModal.vue';
+import PageLoader from '../components/PageLoader.vue';
 import BrandLogo from '../components/BrandLogo.vue';
-import type { OverviewData, SvcInfo, NotificationItem } from './monitoring/types';
+import type { OverviewData, SvcInfo, NotificationItem, SystemInfo } from './monitoring/types';
 
 const router = useRouter();
 
@@ -139,6 +141,58 @@ function svcPillTxt(s: SvcInfo): string {
   return s.state === 'active' ? 'работает' : 'остановлена';
 }
 
+/* ---- детальная информация о системе ---- */
+const sysOpen = ref(false);
+const sysLoading = ref(false);
+const sysError = ref('');
+const sysData = ref<SystemInfo | null>(null);
+
+async function openSystemInfo(): Promise<void> {
+  sysOpen.value = true;
+  sysLoading.value = true;
+  sysError.value = '';
+  sysData.value = null;
+  try {
+    sysData.value = await api('/api/system/info');
+  } catch (e: any) {
+    sysError.value = (e && e.message) || String(e);
+  }
+  sysLoading.value = false;
+}
+
+function cpuTitle(): string {
+  const model = m.value?.cpu_model || 'Процессор';
+  const mhz = Number(m.value?.cpu_mhz) || 0;
+  const cores = m.value?.cores || 0;
+  return model + (mhz ? ' ' + mhz.toFixed(3) + ' MHz' : '') +
+    ' (' + cores + ' cores)';
+}
+
+/** Байты в мегабайты — для строки «907 / 7940 MB». */
+function mbText(bytes: number | undefined): string {
+  return Math.round((Number(bytes) || 0) / (1024 * 1024)) + ' MB';
+}
+
+function gbText(bytes: number | undefined): string {
+  const gb = (Number(bytes) || 0) / 1024 ** 3;
+  return gb.toFixed(gb >= 10 ? 1 : 2) + ' GB';
+}
+
+function swapText(): string {
+  const s = m.value?.swap;
+  if (!s || !s.total) return '0 MB';
+  return mbText(s.used) + ' / ' + mbText(s.total);
+}
+
+function mhzText(v: number | undefined): string {
+  const mhz = Number(v) || 0;
+  return mhz ? mhz.toFixed(3) : '—';
+}
+
+function pctText(v: number | undefined): string {
+  return (Number(v) || 0).toFixed(1) + '%';
+}
+
 onMounted(() => {
   load(true);
   timer = setInterval(() => { void load(); }, 5000);
@@ -148,7 +202,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
 
 <template>
   <div v-table>
-    <div v-if="!d" class="empty">Загрузка…</div>
+    <PageLoader v-if="!d" text="Собираем состояние сервера…" />
     <template v-else>
       <!-- чек-лист «Первые шаги» -->
       <div v-if="qsLeft === 0" class="notice ok" style="margin-bottom:16px">
@@ -182,6 +236,61 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
                   :bar-pct="m?.disk.percent ?? 0" :bar-cls="diskBar()" />
         <StatCard ic="activity" cls="c4" :val="netText(m?.net)"
                   label="Сеть (вход / выход)" :bar-pct="null" />
+      </div>
+
+      <!-- детальная информация о системе -->
+      <div class="card sys-card" style="margin-bottom:16px">
+        <div class="card-h">
+          <span class="card-t">Информация о системе</span>
+          <span class="card-spacer"></span>
+          <span v-if="m?.os" class="pill gray">{{ m.os.name }}</span>
+          <button class="btn sm" @click="openSystemInfo">
+            <UiIcon name="activity" :size="14" /> Подробнее
+          </button>
+        </div>
+        <div class="sys-grid">
+          <div class="si si-wide">
+            <div class="si-l">Процессор</div>
+            <div class="si-v mono">{{ cpuTitle() }}</div>
+            <button class="si-more" @click="openSystemInfo">Подробнее</button>
+          </div>
+          <div class="si">
+            <div class="si-l">Оперативная память</div>
+            <div class="si-v">{{ mbText(m?.ram.used) }} / {{ mbText(m?.ram.total) }}</div>
+            <div class="bar"><i :class="ramBar()" :style="{ width: (m?.ram.percent ?? 0) + '%' }"></i></div>
+          </div>
+          <div class="si">
+            <div class="si-l">Размер дискового пространства</div>
+            <div class="si-v">{{ gbText(m?.disk.total) }}
+              <span class="faint">занято {{ pctText(m?.disk.percent) }}</span></div>
+            <div class="bar"><i :class="diskBar()" :style="{ width: (m?.disk.percent ?? 0) + '%' }"></i></div>
+            <button class="si-more" @click="openSystemInfo">Подробнее</button>
+          </div>
+          <div class="si">
+            <div class="si-l">Файл подкачки (swap)</div>
+            <div class="si-v">{{ swapText() }}</div>
+          </div>
+          <div class="si">
+            <div class="si-l">Средняя загрузка (1, 5, 15 мин)</div>
+            <div class="si-v mono">{{ (m?.load || []).join('  ') }}</div>
+          </div>
+          <div class="si">
+            <div class="si-l">Продолжительность работы</div>
+            <div class="si-v">{{ humanUptime(m?.uptime_sec ?? 0) }}</div>
+          </div>
+          <div class="si">
+            <div class="si-l">Количество процессов</div>
+            <div class="si-v">{{ m?.processes ?? '—' }}</div>
+            <button class="si-more" @click="openSystemInfo">Подробнее</button>
+          </div>
+        </div>
+        <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:10px">
+          <button class="btn" @click="goServices">
+            <UiIcon name="server" :size="15" /> Перейти в раздел</button>
+          <span class="faint" style="font-size:12px">
+            <template v-if="m?.os">Ядро {{ m.os.kernel }} · {{ m.os.arch }} · {{ m.os.hostname }}</template>
+          </span>
+        </div>
       </div>
 
       <div class="split">
@@ -247,5 +356,142 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
         </div>
       </div>
     </template>
+
+    <!-- подробная информация о системе -->
+    <AppModal :open="sysOpen" title="Информация о системе" wide
+              @close="sysOpen = false">
+      <PageLoader v-if="sysLoading" text="Собираем данные о системе…" />
+      <div v-else-if="sysError" class="notice err">
+        Не удалось получить данные: {{ sysError }}
+        <button class="btn sm" style="margin-left:8px" @click="openSystemInfo()">
+          Повторить</button>
+      </div>
+      <template v-else-if="sysData">
+        <div class="sys-modal">
+          <div class="sys-sect">
+            <div class="sys-sect-t">Операционная система</div>
+            <div class="kv">
+              <b>Система</b><span>{{ sysData.os.name }}</span>
+              <b>Ядро</b><span class="mono">{{ sysData.os.kernel }} · {{ sysData.os.arch }}</span>
+              <b>Сервер</b><span class="mono">{{ sysData.os.hostname }}</span>
+              <b>Виртуализация</b><span>{{ sysData.os.virt || 'физический сервер' }}</span>
+              <b>Часовой пояс</b><span>{{ sysData.os.timezone || '—' }}</span>
+            </div>
+          </div>
+
+          <div class="sys-sect">
+            <div class="sys-sect-t">Процессор</div>
+            <div class="kv">
+              <b>Модель</b><span>{{ sysData.cpu.model }}</span>
+              <b>Частота</b><span>{{ mhzText(sysData.cpu.mhz) }} MHz</span>
+              <b>Ядра / потоки</b><span>{{ sysData.cpu.cores }} / {{ sysData.cpu.threads }}</span>
+              <b>Нагрузка</b><span>{{ (sysData.load || []).join(' · ') }}</span>
+            </div>
+            <div v-if="sysData.cpu.mhz_all.length > 1" class="sys-mhz">
+              <span v-for="(v, i) in sysData.cpu.mhz_all" :key="i" class="chip mono">
+                #{{ i }} · {{ mhzText(v) }} MHz</span>
+            </div>
+          </div>
+
+          <div class="sys-sect">
+            <div class="sys-sect-t">Память и подкачка</div>
+            <div class="kv">
+              <b>Оперативная память</b><span>{{ mbText(sysData.ram.used) }} / {{ mbText(sysData.ram.total) }} ({{ pctText(sysData.ram.percent) }})</span>
+              <b>Свободно</b><span>{{ mbText(sysData.ram.available) }}</span>
+              <b>Кеш и буферы</b><span>{{ mbText(sysData.ram.cached + sysData.ram.buffers) }}</span>
+              <b>Файл подкачки</b><span>{{ sysData.swap.total ? mbText(sysData.swap.used) + ' / ' + mbText(sysData.swap.total) : 'не используется (0 MB)' }}</span>
+            </div>
+            <div class="bar" style="margin-top:8px"><i
+              :class="ramBar()" :style="{ width: sysData.ram.percent + '%' }"></i></div>
+          </div>
+
+          <div class="sys-sect">
+            <div class="sys-sect-t">Диски</div>
+            <div class="twrap">
+              <table>
+                <thead><tr><th>Точка</th><th>Устройство</th><th>ФС</th>
+                  <th>Всего</th><th>Занято</th><th>Свободно</th></tr></thead>
+                <tbody>
+                  <tr v-for="disk in sysData.disks" :key="disk.mount">
+                    <td class="mono">{{ disk.mount }}</td>
+                    <td class="mono faint">{{ disk.device }}</td>
+                    <td>{{ disk.fs }}</td>
+                    <td>{{ gbText(disk.total) }}</td>
+                    <td>{{ gbText(disk.used) }} <span class="faint">({{ pctText(disk.percent) }})</span></td>
+                    <td>{{ gbText(disk.free) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="sys-sect">
+            <div class="sys-sect-t">Процессы</div>
+            <div class="muted" style="font-size:12.5px;margin-bottom:8px">
+              Всего процессов: <b>{{ sysData.processes }}</b> · аптайм:
+              <b>{{ humanUptime(sysData.uptime_sec) }}</b>
+            </div>
+            <div class="twrap">
+              <table>
+                <thead><tr><th>PID</th><th>Процесс</th><th>CPU</th>
+                  <th>Память</th><th>RSS</th><th>Команда</th></tr></thead>
+                <tbody>
+                  <tr v-for="p in sysData.top" :key="p.pid">
+                    <td class="mono">{{ p.pid }}</td>
+                    <td><b>{{ p.name }}</b></td>
+                    <td>{{ p.cpu.toFixed(1) }}%</td>
+                    <td>{{ p.mem.toFixed(1) }}%</td>
+                    <td>{{ fmtSize(p.rss) }}</td>
+                    <td class="mono faint" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                        :title="p.args">{{ p.args }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="sys-sect">
+            <div class="sys-sect-t">Сетевые интерфейсы</div>
+            <div v-if="!sysData.interfaces.length" class="empty">нет данных</div>
+            <div class="chips">
+              <span v-for="a in sysData.interfaces" :key="a.ip + a.iface" class="chip mono">
+                {{ a.ip }}<template v-if="a.prefix">/{{ a.prefix }}</template>
+                <span class="faint">{{ a.iface }}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn primary" @click="sysOpen = false">Понятно</button>
+      </template>
+    </AppModal>
   </div>
 </template>
+
+<style scoped>
+.sys-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 26px;
+}
+.si { padding: 10px 0; border-bottom: 1px solid var(--border-2); min-width: 0; }
+.si-wide { grid-column: 1 / -1; }
+.si-l { font-size: 11.5px; font-weight: 600; color: var(--faint);
+  text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+.si-v { font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.si .bar { margin-top: 6px; max-width: 340px; }
+.si-more {
+  margin-top: 5px; padding: 0; border: 0; background: none;
+  color: var(--primary); font: 500 12px/1.4 var(--font); cursor: pointer;
+}
+.si-more:hover { text-decoration: underline; }
+.sys-modal { display: flex; flex-direction: column; gap: 18px; }
+.sys-sect-t { font-size: 13px; font-weight: 700; color: var(--text);
+  margin-bottom: 7px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+.sys-mhz { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.sys-mhz .chip { font-size: 11px; }
+@media (max-width: 700px) {
+  .sys-grid { grid-template-columns: 1fr; }
+  .si-wide { grid-column: auto; }
+}
+</style>

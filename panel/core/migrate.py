@@ -32,7 +32,8 @@ SETTINGS_KEYS = ("theme", "backup_retention", "auto_backup_cron",
                 "notify")
 # поля сайта, переносимые при экспорте
 SITE_KEYS = ("domain", "parent", "enabled", "maintenance", "webserver",
-             "php", "php_modules", "docroot", "security", "node", "fpm")
+             "php", "php_modules", "docroot", "security", "node", "fpm",
+             "ip")
 
 
 def export_data():
@@ -122,6 +123,7 @@ def _create_site(row, report):
         "domain": domain, "enabled": True,
         "parent": 0, "maintenance": False,
         "webserver": ws, "php": php, "php_modules": [],
+        "ip": str(row.get("ip") or "").strip()[:45],
         "docroot": docroot or (CTX.www_root + "/" + domain
                                + "/public_html"),
         "ssl": {"kind": "none", "domains": [], "expires": ""},

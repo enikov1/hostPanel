@@ -201,7 +201,7 @@ onBeforeUnmount(() => { unmounted = true; });
 
 <template>
   <div v-table>
-    <div class="empty" v-if="!loaded">Загрузка…</div>
+    <div class="empty loading" v-if="!loaded">Загрузка…</div>
     <div v-else-if="loadErr && !data" class="notice err">
       Не удалось загрузить состояние почты: {{ loadErr }}
       <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>

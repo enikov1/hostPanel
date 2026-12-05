@@ -1377,7 +1377,7 @@ onBeforeUnmount(() => {
            @dragenter="onBodyDragEnter($event)"
            @dragleave="onBodyDragLeave($event)"
            @drop="onBodyDrop($event)">
-        <div v-if="loading && !d" class="empty">Загрузка…</div>
+        <div v-if="loading && !d" class="empty loading">Загрузка…</div>
         <div v-else-if="loadErr" class="notice err">{{ loadErr }}</div>
         <template v-else-if="d">
           <!-- вид: список -->

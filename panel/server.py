@@ -11,7 +11,7 @@ from . import config, utils
 from .context import CTX, STATE_LOCK
 from .api import auth
 from .api import router  # noqa: F401 (импорт регистрирует маршруты)
-from .api import general, sites, system, manage, mail, cli, swset, panelupd, cld, engines  # noqa: F401
+from .api import general, sites, system, manage, mail, cli, swset, panelupd, cld, engines, ips  # noqa: F401
 
 PANEL_HOME_ = ""
 
@@ -44,6 +44,13 @@ class Handler(BaseHTTPRequestHandler):
                          "form-action 'self'")
         self.send_header("Permissions-Policy",
                          "camera=(), microphone=(), geolocation=()")
+        # скользящее продление cookie: серверная сессия активна, и браузер
+        # не должен выкинуть её по старому Max-Age
+        renew = getattr(self, "_renew_cookie", "")
+        if renew:
+            self._renew_cookie = ""
+            headers = dict(headers or {})
+            headers.setdefault("Set-Cookie", auth.cookie_header(renew))
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -416,8 +423,7 @@ class Handler(BaseHTTPRequestHandler):
             _th.Thread(target=_sec_note, daemon=True).start()
         token = auth.new_session(CTX.store.creds["login"], ip,
                                  self.headers.get("User-Agent", ""))
-        cookie = ("hp_token=%s; Path=/; HttpOnly; SameSite=Strict; "
-                  "Max-Age=%d" % (token, config.SESSION_TTL))
+        cookie = auth.cookie_header(token)
         utils.log("Вход администратора с %s" % ip)
         CTX.store.log_action("Вход администратора с %s" % ip)
         # вход со стандартным паролем admin — потребовать смену

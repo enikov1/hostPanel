@@ -15,9 +15,60 @@ export interface Metrics {
   hist: number[];
   ram: { used: number; total: number; percent: number };
   disk: { used: number; total: number; percent: number };
-  net: { in_mbit: number; out_mbit: number };
+  net: { in_mbit: number; out_mbit: number; available?: boolean };
   uptime_sec: number;
   load: number[];
+  cpu_model?: string;
+  cpu_mhz?: number;
+  swap?: { total: number; used: number; free: number; percent: number };
+  processes?: number;
+  os?: { name: string; kernel: string; arch: string; hostname: string };
+  disks?: DiskInfo[];
+}
+
+export interface DiskInfo {
+  mount: string;
+  device: string;
+  fs: string;
+  total: number;
+  used: number;
+  free: number;
+  percent: number;
+}
+
+export interface ProcInfo {
+  pid: number;
+  name: string;
+  cpu: number;
+  mem: number;
+  rss: number;
+  args: string;
+}
+
+export interface SystemInfo {
+  os: {
+    name: string; kernel: string; arch: string; hostname: string;
+    virt: string; timezone: string;
+  };
+  cpu: {
+    model: string; mhz: number; cores: number; threads: number;
+    physical: number; mhz_all: number[];
+  };
+  ram: {
+    total: number; used: number; free: number; available: number;
+    cached: number; buffers: number; percent: number;
+  };
+  swap: { total: number; used: number; free: number; percent: number };
+  disks: DiskInfo[];
+  disk_total: number;
+  disk_used: number;
+  disk_percent: number;
+  load: number[];
+  uptime_sec: number;
+  processes: number;
+  top: ProcInfo[];
+  interfaces: { ip: string; iface: string; prefix: number }[];
+  server_time: string;
 }
 
 export interface NotificationItem {

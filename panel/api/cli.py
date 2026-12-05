@@ -110,8 +110,7 @@ def cli_reset_password(handler, body):
     _save_creds()
     # новый пароль — единственный способ входа: завершаем все сессии
     # и снимаем блокировку «слишком много попыток» для веб-интерфейса
-    with auth.SESSIONS_LOCK:
-        auth.SESSIONS.clear()
+    auth.drop_all_sessions()
     auth.LOGIN_FAILS.clear()
     auth.CLI_FAILS.clear()
     pw_file = os.path.join(store.home, "admin.txt")

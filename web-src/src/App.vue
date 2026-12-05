@@ -12,6 +12,8 @@ import ConfirmHost from './components/ConfirmHost.vue';
 import ForcePwModal from './components/ForcePwModal.vue';
 import WelcomeWizard from './components/WelcomeWizard.vue';
 import ToastHost from './components/ToastHost.vue';
+import UpdateOverlay from './components/UpdateOverlay.vue';
+import { resumePanelUpdate } from './lib/updateState';
 import { navPath } from './router';
 
 const authed = ref<boolean | null>(null); // null = ещё проверяем
@@ -48,6 +50,8 @@ provide('gotoSection', gotoSection);
 onMounted(async () => {
   setUnauthorizedHook(exitToLogin);
   try { applyThemeFromStorage(); } catch (e) { /* noop */ }
+  // если панель обновлялась — показываем заглушку ожидания
+  resumePanelUpdate();
   // статус сессии спрашиваем у /api/login-state — он ВСЕГДА отвечает 200,
   // поэтому до входа в консоли нет ни одного 401
   const st = await fetch('/api/login-state').then((r) => r.json()).catch(() => null);
@@ -125,7 +129,10 @@ function applyThemeFromStorage(): void { /* тема применена в main.
 
 <template>
   <!-- экран загрузки: пока сессия проверяется -->
-  <div v-if="authed === null" class="boot-loading">Загрузка…</div>
+  <div v-if="authed === null" class="boot-loading">
+    <span class="spinner"></span>
+    <span>Проверяем сессию…</span>
+  </div>
 
   <LoginView v-else-if="!authed" :default-pw="session.defaultPw"
              :version="session.version" @login="doLogin" />
@@ -138,11 +145,13 @@ function applyThemeFromStorage(): void { /* тема применена в main.
   <WelcomeWizard :open="showWizard" @close="showWizard = false" />
   <ConfirmHost />
   <ToastHost />
+  <UpdateOverlay />
 </template>
 
 <style>
 .boot-loading {
   min-height: 100vh; display: flex; align-items: center; justify-content: center;
-  color: var(--muted); font-size: 14px;
+  gap: 10px; color: var(--muted); font-size: 14px;
 }
+.boot-loading .spinner { width: 18px; height: 18px; }
 </style>

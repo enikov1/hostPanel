@@ -174,7 +174,7 @@ function installPhpModules(): Promise<void> {
 
 <template>
   <div v-table>
-    <div v-if="pageState === 'loading'" class="empty">Загрузка…</div>
+    <div v-if="pageState === 'loading'" class="empty loading">Загрузка…</div>
     <template v-else-if="pageState === 'ok'">
       <div class="toolbar">
         <button class="btn" @click="aptUpdate()">

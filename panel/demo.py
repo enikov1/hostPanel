@@ -73,6 +73,8 @@ def seed_demo(data, home):
          "security": default_security(),
          "created": "2024-06-11 12:00:00", "db_id": 3},
     ]
+    for s in sites:
+        s.setdefault("ip", "10.130.0.13")
     data["sites"] = sites
     data["dbs"] = [
         {"id": 1, "name": "wp_example", "user": "wp_example",

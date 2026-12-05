@@ -93,7 +93,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
 
 <template>
   <div v-table>
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
     <div v-else-if="loadErr" class="notice err">Не удалось загрузить данные: {{ loadErr }}</div>
     <div v-else class="card" style="padding:6px 10px">
       <div class="twrap"><table>

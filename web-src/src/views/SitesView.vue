@@ -309,7 +309,7 @@ onBeforeUnmount(() => { unmounted = true; });
       Не удалось загрузить сайты: {{ loadErr }}
       <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
     </div>
-    <div v-else-if="!loaded" class="empty">Загрузка…</div>
+    <div v-else-if="!loaded" class="empty loading">Загрузка…</div>
 
     <!-- нет ни одного сайта -->
     <div v-else-if="!sites.length" class="card" style="text-align:center;padding:54px 20px">

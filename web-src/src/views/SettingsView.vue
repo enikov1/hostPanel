@@ -9,6 +9,7 @@ import { esc } from '../lib/format';
 import { me, session } from '../stores';
 import { applyTheme } from '../lib/theme';
 import { copyText } from '../lib/clipboard';
+import { beginPanelUpdate } from '../lib/updateState';
 import UiIcon from '../components/UiIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import PwField from '../components/PwField.vue';
@@ -104,20 +105,13 @@ async function updRun(): Promise<void> {
   confirmDlg('Обновить панель?',
     'Панель скачает версию ' + (upd.value?.latest || 'из репозитория') +
     ' с GitHub, заменит файлы (текущие сохранятся в бэкап) и перезапустится. ' +
-    'Страница откроется сама после перезапуска.',
+    'Откроется заглушка с ходом обновления — страница обновится сама.',
     async () => {
       try {
-        const r = await api('/api/panel/update/run', { method: 'POST', body: {} });
-        toast(r.message || 'Обновление запущено');
-        updTimer = setInterval(() => {
-          updCheck(true).then(() => {
-            if (upd.value && upd.value.task && !upd.value.task.running) {
-              if (updTimer) { clearInterval(updTimer); updTimer = null; }
-              // панель сейчас перезапустится — через пару секунд перезагружаем страницу
-              setTimeout(() => { window.location.reload(); }, 4000);
-            }
-          });
-        }, 2000);
+        await api('/api/panel/update/run', { method: 'POST', body: {} });
+        // полноэкранная заглушка: лог, ожидание перезапуска и автоперезагрузка
+        beginPanelUpdate(String(upd.value?.current || ''),
+                         String(upd.value?.latest || ''));
       } catch (e) { toastErr(e); }
     });
 }

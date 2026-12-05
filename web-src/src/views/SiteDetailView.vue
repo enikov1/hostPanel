@@ -116,7 +116,7 @@ watch(() => route.params.id, (v, old) => {
 <template>
   <div v-table>
     <div v-if="loadErr" class="notice err">{{ loadErr }}</div>
-    <div v-else-if="!loaded" class="empty">Загрузка…</div>
+    <div v-else-if="!loaded" class="empty loading">Загрузка…</div>
 
     <template v-else-if="siteState.site">
       <!-- шапка карточки: прилипает под топбаром -->

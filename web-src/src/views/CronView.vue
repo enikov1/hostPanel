@@ -622,7 +622,7 @@ const tmplOpen = ref(false);
 
 <template>
   <div v-table>
-    <div v-if="pageState === 'loading'" class="empty">Загрузка…</div>
+    <div v-if="pageState === 'loading'" class="empty loading">Загрузка…</div>
     <template v-else-if="pageState === 'ok'">
       <div class="hintbox">
         <UiIcon name="clock" :size="16" />

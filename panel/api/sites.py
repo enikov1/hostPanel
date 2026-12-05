@@ -10,6 +10,7 @@ from .. import config, utils
 from ..context import CTX, site_docroot_abs
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
     health, confeditor, packages, jobs
+from ..core import ips as ips_mod
 from .router import get, post, ok, err, done, site_or_404
 
 
@@ -184,12 +185,16 @@ def _create_site_impl(body, report=None):
             if real == base or not real.startswith(base + os.sep):
                 raise _SiteCreateError(
                     "папка сайта должна находиться внутри %s" % CTX.www_root)
+    site_ip, ip_err = ips_mod.validate_site_ip(body.get("ip"))
+    if ip_err:
+        raise _SiteCreateError(ip_err)
     site = {
         "id": _new_site_id(),
         "domain": domain, "enabled": True, "parent": parent_id,
         "maintenance": False,
         "webserver": body.get("webserver", "nginx"),
         "www": bool(body.get("www")),
+        "ip": site_ip,
         "php": (body.get("php", "") if body.get("webserver") in
                 ("nginx", "nginx+apache", "apache") else ""),
         "php_modules": [], "docroot": docroot,
@@ -505,6 +510,11 @@ def update_site(handler, body):
     node = dict(site.get("node") or {})
     if isinstance(body.get("node"), dict):
         node.update(body["node"])
+    new_ip = None
+    if "ip" in body:
+        new_ip, ip_err = ips_mod.validate_site_ip(body.get("ip"))
+        if ip_err:
+            return err(ip_err)
     if node:
         try:
             nport = int(node.get("port") or 0)
@@ -527,6 +537,8 @@ def update_site(handler, body):
         site["fpm"] = fpm
     if node:
         site["node"] = node
+    if new_ip is not None:
+        site["ip"] = new_ip
     www_reissue = False
     if "www" in body:
         old_www = bool(site.get("www"))

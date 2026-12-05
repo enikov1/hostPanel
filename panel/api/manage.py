@@ -767,8 +767,5 @@ def password_change(handler, body):
     # старые сессии (украденная cookie/токен) больше не должны работать
     from . import auth as _auth
     cur = _auth.check_session(handler)
-    with _auth.SESSIONS_LOCK:
-        for tok in list(_auth.SESSIONS):
-            if not cur or tok != cur:
-                del _auth.SESSIONS[tok]
+    _auth.drop_other_sessions(cur or "")
     return done("пароль изменён")

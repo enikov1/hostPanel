@@ -2,7 +2,7 @@
 /* ============ Вкладка «Основное» карточки сайта ============
    Настройки сгруппированы в карточки: Основное / Статус и обслуживание /
    Домены и www / Скорость и кеш / Защита админки / Загрузки. */
-import { ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
@@ -16,6 +16,34 @@ import UiSelect from '../../components/ui/UiSelect.vue';
 const router = useRouter();
 
 const subOpen = ref(false);
+
+/* IP-адреса сервера для привязки сайта */
+const ipRows = ref<any[]>([]);
+const ipOptions = computed(() => {
+  const opts = [{ value: '', label: 'Все адреса сервера (без привязки)' }];
+  const seen = new Set<string>(['']);
+  for (const r of ipRows.value) {
+    const ip = String(r.ip || '');
+    if (!ip || seen.has(ip)) continue;
+    seen.add(ip);
+    const marks: string[] = [];
+    if (r.default) marks.push('по умолчанию');
+    if (r.nat) marks.push('NAT');
+    if (r.role === 'dedicated') marks.push('выделенный');
+    opts.push({ value: ip, label: ip + (marks.length ? ' — ' + marks.join(', ') : '') });
+  }
+  // текущий IP мог пропасть из списка — не теряем выбранное значение
+  const cur = siteState.f_ip;
+  if (cur && !seen.has(cur)) opts.push({ value: cur, label: cur });
+  return opts;
+});
+
+onMounted(async () => {
+  try {
+    const d = await api('/api/ips');
+    ipRows.value = d.ips || [];
+  } catch (e) { ipRows.value = []; }
+});
 
 /* режим обслуживания */
 const maintBusy = ref(false);
@@ -88,6 +116,14 @@ function auditPillText(st: string): string {
           <label>Веб-сервер</label>
           <UiSelect v-model="siteState.f_webserver"
                     :options="WEBSERVERS.map(w => ({ value: w[0], label: w[1] }))" />
+        </div>
+        <div class="field">
+          <label>IP-адрес сайта</label>
+          <UiSelect v-model="siteState.f_ip" :options="ipOptions" />
+          <div class="faint" style="font-size:11.5px;margin-top:4px">
+            Привязка <b>listen</b> nginx к адресу сервера. Смена применится
+            кнопкой «Сохранить»; список адресов и NAT — в разделе «IP-адреса».
+          </div>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:8px;padding-top:4px">
           <button class="btn" @click="router.push({ path: '/files', query: { path: siteState.site.docroot || '' } })">

@@ -15,7 +15,7 @@ from .. import utils
 
 NGINX_SITE_TPL = """# HostPanel: сайт {domain}
 server {{
-    listen 80;
+    listen {listen_prefix}80;
 {ssl_listen}    server_name {server_names};
 {http_redirect}
     root {docroot};
@@ -38,7 +38,7 @@ server {{
 }}
 """
 
-NGINX_SSL_BLOCK = """    listen 443 ssl;
+NGINX_SSL_BLOCK = """    listen {listen_prefix}443 ssl;
     ssl_certificate {cert};
     ssl_certificate_key {key};
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -283,6 +283,18 @@ def site_server_names(site):
     return domain + (" www." + domain if want_www else "")
 
 
+def site_listen_prefix(site):
+    """Префикс listen для привязки сайта к конкретному IP.
+
+    Пустая строка — слушаем все интерфейсы (поведение по умолчанию).
+    Внешний NAT-адрес в listen не попадает: локально его нет, и
+    nginx -t завершился бы ошибкой.
+    """
+    from . import ips
+    ip = ips.bind_ip((site or {}).get("ip"))
+    return (ip + ":") if ip else ""
+
+
 # Один писатель конфигов за раз: фоновое создание сайта и правка карточки
 # иначе могут переплести nginx -t и откаты (один откатит чужой конфиг)
 CONF_LOCK = threading.RLock()
@@ -309,6 +321,7 @@ def _write_site_configs_impl(site, old_domain=None):
     os.makedirs(logs_dir, exist_ok=True)
     maintenance_page = os.path.join(config.DEFAULT_HOME, "maintenance")
     names = site_server_names(site)
+    listen_prefix = site_listen_prefix(site)
 
     # -- общие конфиги фильтров (geo/rate-limit) перед генерацией ----------
     if not CTX.demo:
@@ -422,11 +435,13 @@ def _write_site_configs_impl(site, old_domain=None):
                         "443-блок не применён. Перевыпустите сертификат."
                         % (domain, p["cert"]), "warn")
             else:
-                ssl_listen = NGINX_SSL_BLOCK.format(cert=p["cert"],
-                                                    key=p["key"])
+                ssl_listen = NGINX_SSL_BLOCK.format(
+                    cert=p["cert"], key=p["key"],
+                    listen_prefix=listen_prefix)
             if (site.get("perf") or {}).get("http2"):
                 ssl_listen = ssl_listen.replace(
-                    "listen 443 ssl;", "listen 443 ssl http2;")
+                    "listen %s443 ssl;" % listen_prefix,
+                    "listen %s443 ssl http2;" % listen_prefix)
             # Редирект на https ставим только если 443-блок реально
             # включён: иначе при пропавших файлах сертификата сайт отдавал
             # 301 на порт, который никто не слушает (сайт полностью ломался).
@@ -457,7 +472,7 @@ def _write_site_configs_impl(site, old_domain=None):
             domain=domain, server_names=names, docroot=docroot,
             logs_dir=logs_dir, upload_size=upload_size, extra=extra,
             ssl_listen=ssl_listen, maintenance=maintenance,
-            http_redirect=http_redirect,
+            http_redirect=http_redirect, listen_prefix=listen_prefix,
             security=nginx_security_section(site))
         av = nginx_conf_path(domain)
         old_nginx = read_conf(av)
@@ -689,7 +704,7 @@ border-radius:10px;color:#e2e8f0;text-decoration:none;font-size:14px}</style></h
 
 SITE_DISABLED_NGINX_TPL = """# HostPanel: сайт {domain} отключён через панель
 server {{
-    listen 80;
+    listen {listen_prefix}80;
 {ssl_listen}    server_name {server_names};
     access_log off;
     error_page 503 @disabled;
@@ -749,16 +764,20 @@ def _write_site_disabled_impl(site):
         return True, ""
     domain = site["domain"]
     mdir = _write_disabled_page(domain)
+    listen_prefix = site_listen_prefix(site)
     ssl_listen = ""
     ssl = site.get("ssl") or {}
     if ssl.get("kind") not in (None, "", "none"):
         from . import ssl as ssl_mod
         p = ssl_mod.paths(domain)
         if os.path.exists(p["cert"]) and os.path.exists(p["key"]):
-            ssl_listen = NGINX_SSL_BLOCK.format(cert=p["cert"], key=p["key"])
+            ssl_listen = NGINX_SSL_BLOCK.format(
+                cert=p["cert"], key=p["key"],
+                listen_prefix=listen_prefix)
     conf = SITE_DISABLED_NGINX_TPL.format(
         domain=domain, server_names=site_server_names(site),
-        maintenance_dir=mdir, ssl_listen=ssl_listen)
+        maintenance_dir=mdir, ssl_listen=ssl_listen,
+        listen_prefix=listen_prefix)
     try:
         en = "/etc/nginx/sites-enabled/%s.conf" % domain
         if os.path.islink(en):

@@ -410,7 +410,7 @@ function dbDel(name: string, engine: string): void {
 
 <template>
   <div v-table>
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
 
     <!-- ни одной установленной СУБД -->
     <template v-else-if="!failed && !avail.length">

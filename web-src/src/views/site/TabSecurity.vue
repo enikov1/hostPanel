@@ -429,7 +429,7 @@ async function secSave(): Promise<void> {
 
 <template>
   <div v-if="siteState.site">
-    <div v-if="loading" class="empty">Загрузка…</div>
+    <div v-if="loading" class="empty loading">Загрузка…</div>
     <div v-else-if="err" class="empty">{{ err }}</div>
     <template v-else>
       <div class="notice info" style="margin-bottom:12px">

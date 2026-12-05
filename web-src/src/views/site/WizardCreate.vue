@@ -19,10 +19,13 @@ const router = useRouter();
 /* данные для формы */
 const phpVersions = ref<string[]>([]);
 const engines = ref<any[]>([]);
+const ipRows = ref<any[]>([]);
+const defaultIp = ref('');
 
 /* поля формы */
 const domain = ref('');
 const www = ref(false);
+const siteIp = ref('');
 const ws = ref('nginx');
 const php = ref('');
 const nodeV = ref('20');
@@ -59,6 +62,22 @@ const phpBlock = computed(() => ws.value === 'nginx' || ws.value === 'nginx+apac
 const nodeBlock = computed(() => ws.value === 'nginx+node');
 const engBlock = computed(() => createDb.value && engines.value.length > 1);
 
+/** Варианты IP для привязки сайта (listen nginx). */
+const ipOptions = computed(() => {
+  const opts = [{ value: '', label: 'Все адреса сервера (без привязки)' }];
+  for (const r of ipRows.value) {
+    const marks: string[] = [];
+    if (r.default) marks.push('по умолчанию');
+    if (r.nat) marks.push('NAT');
+    if (r.role === 'dedicated') marks.push('выделенный');
+    opts.push({
+      value: String(r.ip),
+      label: String(r.ip) + (marks.length ? ' — ' + marks.join(', ') : ''),
+    });
+  }
+  return opts;
+});
+
 const progressPct = computed(() => {
   const j = createJob.value;
   if (!j) return 5;
@@ -73,17 +92,21 @@ const currentStepText = computed(() => {
 });
 
 async function loadOptions(): Promise<void> {
-  let vers: Record<string, string[]> = {}, eng: any[] = [];
+  let vers: Record<string, string[]> = {}, eng: any[] = [], ipd: any = null;
   try {
     const res = await Promise.all([
       api('/api/php').catch(() => ({ versions: {} })),
-      api('/api/db').then((x: any) => x.engines || []).catch(() => [])]);
-    vers = res[0].versions || {}; eng = res[1];
-  } catch (e) { vers = {}; eng = []; }
+      api('/api/db').then((x: any) => x.engines || []).catch(() => []),
+      api('/api/ips').catch(() => null)]);
+    vers = res[0].versions || {}; eng = res[1]; ipd = res[2];
+  } catch (e) { vers = {}; eng = []; ipd = null; }
   phpVersions.value = Object.keys(vers).sort().reverse();
   engines.value = (eng || []).filter((e) => e.available);
   php.value = phpVersions.value[0] || '';
   dbEng.value = engines.value[0] ? engines.value[0].id : 'mysql';
+  ipRows.value = (ipd && ipd.ips) || [];
+  defaultIp.value = (ipd && ipd.default) || '';
+  siteIp.value = defaultIp.value;
 }
 
 function stopTimers(): void {
@@ -99,6 +122,7 @@ function resetForm(): void {
   createError.value = '';
   elapsed.value = 0;
   domain.value = ''; www.value = false; ws.value = 'nginx';
+  siteIp.value = defaultIp.value;
   sslKind.value = 'none'; email.value = ''; createDb.value = true;
   nodeV.value = '20'; nodeP.value = 3000; nodeS.value = 'app.js';
   createdOpen.value = false;
@@ -172,6 +196,7 @@ async function create(): Promise<void> {
     domain: dom,
     webserver: ws.value,
     www: www.value,
+    ip: siteIp.value,
     php: php.value,
     ssl_kind: sslKind.value,
     email: email.value,
@@ -256,6 +281,14 @@ onBeforeUnmount(() => { alive = false; stopTimers(); });
       </div>
       <UiCheckbox v-model="www"> Обслуживать также адрес с www
         (www.домен войдёт в server_name и в сертификат SSL)</UiCheckbox>
+      <div class="field">
+        <label>IP-адрес сайта</label>
+        <UiSelect v-model="siteIp" :options="ipOptions" />
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          К какому адресу сервера привязать сайт (listen nginx). По умолчанию —
+          адрес из раздела «IP-адреса»; для NAT-адреса привязка не создаётся.
+        </div>
+      </div>
       <div class="field">
         <label>На чём работает сайт</label>
         <UiSelect v-model="ws" :options="WEBSERVERS.map(w => ({ value: w[0], label: w[1] }))" />

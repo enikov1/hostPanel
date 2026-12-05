@@ -155,8 +155,10 @@ class Store:
                 "theme": "dark",
                 "health_interval": 60,
                 "fm_restricted": True,
+                "default_ip": "",
             },
             "sites": [],
+            "ips": [],
             "dbs": [],
             "backups": [],
             "cron": [],
@@ -194,6 +196,8 @@ class Store:
         for site in self.data.get("sites", []):
             site.setdefault("parent", 0)
             site.setdefault("maintenance", False)
+            # IP-привязка сайта: пусто = все интерфейсы (старое поведение)
+            site.setdefault("ip", "")
             sec = site.setdefault("security", default_security())
             for key, val in default_security().items():
                 sec.setdefault(key, val)
@@ -206,6 +210,8 @@ class Store:
         self.data.setdefault("health", {})
         self.data.setdefault("packages", self._seed_base()["packages"])
         self.data.setdefault("mail", {"domains": [], "mailboxes": []})
+        self.data.setdefault("ips", [])
+        self.data["settings"].setdefault("default_ip", "")
         self.data["settings"].setdefault("ssl_autorenew_enabled", True)
         self.data["settings"].setdefault("ssl_renew_cron", "30 3,15 * * *")
         self.data["settings"].setdefault("expert_mode", False)
