@@ -4,11 +4,12 @@
 import copy
 import io
 import os
+import re
 import secrets
 import shutil
 
 from .. import config, utils
-from ..context import CTX, site_docroot_abs
+from ..context import CTX, site_docroot_abs, run
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
     health, confeditor, packages, jobs
 from ..core import ips as ips_mod
@@ -52,6 +53,12 @@ def list_sites(handler, qs):
     out = []
     for s in st["sites"]:
         d = dict(s)
+        # хэши htpasswd не отдаём в браузер
+        d["auth_dirs"] = [
+            {"id": a.get("id"), "path": a.get("path"),
+             "users": [{"login": u.get("login")}
+                       for u in (a.get("users") or [])]}
+            for a in (s.get("auth_dirs") or [])]
         d["docroot"] = site_docroot_abs(s) if not CTX.demo \
             else os.path.join(CTX.home, s["docroot"])
         # фактический корень, который отдаёт nginx (у Omro — public/)
@@ -217,7 +224,7 @@ def _create_site_impl(body, report=None):
                  "script": str(body.get("node_script") or "app.js")[:200]},
         "security": {}, "created": utils.now_str(), "db_id": 0,
         "aliases": [], "redirects": [], "error_pages": {}, "hotlink": False,
-        "cdn": "", "cdn_checked": False}
+        "auth_dirs": [], "cdn": "", "cdn_checked": False}
     site["security"] = default_security()
     if site["webserver"] == "static":
         site["php"] = ""
@@ -849,6 +856,124 @@ def update_site(handler, body):
         _th.Thread(target=_reissue, daemon=True).start()
         msg += "; сертификат перевыпускается с www-именем (уведомление придёт)"
     return done(msg)
+
+
+def _auth_hash(password):
+    if CTX.demo:
+        return "$apr1$demo$" + secrets.token_hex(8)
+    salt = secrets.token_hex(4)
+    code, out, _err = run(
+        ["openssl", "passwd", "-apr1", "-salt", salt, password], timeout=15)
+    if code == 0 and (out or "").startswith("$apr1$"):
+        return out.strip()
+    raise RuntimeError("не удалось создать htpasswd-хэш (openssl)")
+
+
+def _auth_path(value):
+    path = "/" + str(value or "").strip().strip("/") + "/"
+    if path == "//" or path == "/":
+        return None, "укажите каталог, например /admin/"
+    if len(path) > 120 or ".." in path:
+        return None, "некорректный путь каталога"
+    if not re.match(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]+/$", path):
+        return None, ("путь: латиница, цифры и . _ - / (например, /admin/)")
+    if path.startswith("/pma/"):
+        return None, "/pma/ занят phpMyAdmin — выберите другой каталог"
+    return path, ""
+
+
+@post("/api/site/:sid/authdir/save")
+def authdir_save(handler, body, sid):
+    """Добавить/изменить пользователя защищённого каталога."""
+    site = CTX.store.find_site(sid)
+    if not site:
+        return err("сайт не найден", 404)
+    path, perr = _auth_path(body.get("path"))
+    if perr:
+        return err(perr, 400)
+    login = str(body.get("login") or "").strip()
+    if not re.match(r"^[A-Za-z0-9._-]{1,32}$", login):
+        return err("логин: латиница, цифры, . _ -, до 32 символов")
+    password = str(body.get("password") or "")
+    if len(password) < 6:
+        return err("пароль короче 6 символов")
+    try:
+        pwhash = _auth_hash(password)
+    except RuntimeError as e:
+        return err(str(e), 500)
+    before = copy.deepcopy(site.get("auth_dirs") or [])
+    dirs = site.setdefault("auth_dirs", [])
+    dir_id = str(body.get("dir_id") or "")
+    d = next((x for x in dirs if x.get("id") == dir_id), None)
+    if d is None:
+        d = next((x for x in dirs if x.get("path") == path), None)
+    if d is None:
+        d = {"id": secrets.token_hex(6), "path": path, "users": []}
+        dirs.append(d)
+    d["path"] = path
+    users = d.setdefault("users", [])
+    row = next((u for u in users if u.get("login") == login), None)
+    if row is None:
+        users.append({"login": login, "hash": pwhash})
+    else:
+        row["hash"] = pwhash
+    okc, errc = templates.write_site_configs(site)
+    if not okc:
+        site["auth_dirs"] = before
+        try:
+            templates.write_site_configs(site)
+        except Exception:  # noqa: BLE001
+            pass
+        return err("конфиг не применён: %s" % errc, 500)
+    CTX.store.save()
+    CTX.store.log_action("Сайт %s: защищён каталог %s (пользователь %s)"
+                         % (site["domain"], path, login))
+    return done("каталог %s защищён, пользователь %s добавлен"
+                % (path, login))
+
+
+@post("/api/site/:sid/authdir/user_delete")
+def authdir_user_delete(handler, body, sid):
+    site = CTX.store.find_site(sid)
+    if not site:
+        return err("сайт не найден", 404)
+    dirs = site.get("auth_dirs") or []
+    d = next((x for x in dirs if x.get("id") == str(
+        body.get("dir_id") or "")), None)
+    if not d:
+        return err("каталог не найден", 404)
+    login = str(body.get("login") or "")
+    before = copy.deepcopy(dirs)
+    d["users"] = [u for u in (d.get("users") or [])
+                  if u.get("login") != login]
+    if not d["users"]:
+        dirs.remove(d)
+    site["auth_dirs"] = dirs
+    okc, errc = templates.write_site_configs(site)
+    if not okc:
+        site["auth_dirs"] = before
+        return err("конфиг не применён: %s" % errc, 500)
+    CTX.store.save()
+    return done("пользователь %s удалён" % login)
+
+
+@post("/api/site/:sid/authdir/delete")
+def authdir_delete(handler, body, sid):
+    site = CTX.store.find_site(sid)
+    if not site:
+        return err("сайт не найден", 404)
+    dir_id = str(body.get("dir_id") or "")
+    before = copy.deepcopy(site.get("auth_dirs") or [])
+    site["auth_dirs"] = [x for x in (site.get("auth_dirs") or [])
+                         if x.get("id") != dir_id]
+    if len(site["auth_dirs"]) == len(before):
+        return err("каталог не найден", 404)
+    okc, errc = templates.write_site_configs(site)
+    if not okc:
+        site["auth_dirs"] = before
+        return err("конфиг не применён: %s" % errc, 500)
+    CTX.store.save()
+    return done("защита каталога снята")
 
 
 @post("/api/sites/toggle")

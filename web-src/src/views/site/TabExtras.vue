@@ -4,8 +4,12 @@
    Всё применяется кнопкой «Сохранить» в шапке карточки; конфиг сайта
    проверяется nginx -t, при ошибке панель откатывает изменения. */
 import { computed, reactive, ref } from 'vue';
+import { api } from '../../api/client';
+import { toast, toastErr } from '../../lib/toast';
+import { confirmDlg } from '../../lib/confirm';
 import UiIcon from '../../components/UiIcon.vue';
 import AppModal from '../../components/AppModal.vue';
+import PwField from '../../components/PwField.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import { siteState } from './siteShared';
@@ -104,6 +108,91 @@ function setError(c: number, v: string): void {
 function onErrInput(c: number, ev: Event): void {
   setError(c, (ev.target as HTMLInputElement).value);
 }
+
+/* ---------- защита каталогов паролем ---------- */
+const authOpen = ref(false);
+const authDirId = ref('');
+const authPath = ref('');
+const authLogin = ref('');
+const authPass = ref('');
+const authErr = ref('');
+const authBusy = ref(false);
+
+async function refreshSite(): Promise<void> {
+  const id = siteState.site?.id;
+  if (!id) return;
+  try {
+    const d = await api('/api/sites');
+    const found = (d.sites || []).find((x: any) => x.id === id);
+    if (found) siteState.site = found;
+  } catch (e) { /* тихо */ }
+}
+
+function authAddDir(): void {
+  authDirId.value = '';
+  authPath.value = '';
+  authLogin.value = '';
+  authPass.value = '';
+  authErr.value = '';
+  authOpen.value = true;
+}
+
+function authAddUser(d: any): void {
+  authDirId.value = d.id;
+  authPath.value = d.path;
+  authLogin.value = '';
+  authPass.value = '';
+  authErr.value = '';
+  authOpen.value = true;
+}
+
+async function authSave(): Promise<void> {
+  if (!siteState.site || authBusy.value) return;
+  authBusy.value = true;
+  authErr.value = '';
+  try {
+    const r = await api('/api/site/' + siteState.site.id + '/authdir/save',
+      { method: 'POST', body: {
+        dir_id: authDirId.value || undefined,
+        path: authPath.value,
+        login: authLogin.value.trim(),
+        password: authPass.value,
+      } });
+    toast(r.message);
+    authOpen.value = false;
+    await refreshSite();
+  } catch (e: any) {
+    authErr.value = (e && e.message) || String(e);
+  }
+  authBusy.value = false;
+}
+
+function authDelUser(d: any, login: string): void {
+  confirmDlg('Удалить пользователя?',
+    'Пользователь ' + login + ' потеряет доступ к ' + d.path + '.',
+    async () => {
+      try {
+        const r = await api('/api/site/' + siteState.site!.id +
+          '/authdir/user_delete', { method: 'POST',
+          body: { dir_id: d.id, login } });
+        toast(r.message);
+        await refreshSite();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+function authDelDir(d: any): void {
+  confirmDlg('Снять защиту каталога?',
+    'Каталог ' + d.path + ' станет открытым, все его пользователи будут удалены.',
+    async () => {
+      try {
+        const r = await api('/api/site/' + siteState.site!.id +
+          '/authdir/delete', { method: 'POST', body: { dir_id: d.id } });
+        toast(r.message);
+        await refreshSite();
+      } catch (e) { toastErr(e); }
+    });
+}
 </script>
 
 <template>
@@ -185,6 +274,43 @@ function onErrInput(c: number, ev: Event): void {
       </div>
     </div>
 
+    <!-- Защита каталогов паролем -->
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">
+        <span class="card-t">Защита каталогов паролем</span>
+        <span class="card-spacer"></span>
+        <button class="btn sm primary" @click="authAddDir()">
+          <UiIcon name="lock" :size="13" /> Защитить каталог</button>
+      </div>
+      <div v-if="!(siteState.site.auth_dirs || []).length" class="empty">
+        Каталогов под паролем нет. Например, можно закрыть <b class="mono">/admin/</b>
+        или <b class="mono">/downloads/</b> — посетитель увидит запрос логина и пароля.
+      </div>
+      <div v-for="d in siteState.site.auth_dirs || []" :key="d.id"
+           class="auth-dir">
+        <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="mono"><b>{{ d.path }}</b></span>
+          <span class="pill gray">{{ (d.users || []).length }} польз.</span>
+          <span class="spacer"></span>
+          <button class="btn sm" @click="authAddUser(d)">
+            <UiIcon name="plus" :size="13" /> Пользователь</button>
+          <button class="btn sm danger" @click="authDelDir(d)">
+            <UiIcon name="trash" :size="13" /> Снять защиту</button>
+        </div>
+        <div class="chips" style="margin-top:7px">
+          <span v-for="u in d.users" :key="u.login" class="chip mono">
+            {{ u.login }}<button title="Удалить пользователя"
+                                 @click="authDelUser(d, u.login)">×</button>
+          </span>
+        </div>
+      </div>
+      <div class="faint" style="font-size:11.5px;margin-top:8px">
+        Используется basic auth nginx. Пароли хранятся только в виде
+        apr1-хэшей. Защищённый каталог исключается из общего доступа, пока
+        не введены логин и пароль.
+      </div>
+    </div>
+
     <!-- Страницы ошибок -->
     <div class="card" style="margin-top:12px">
       <div class="card-h"><span class="card-t">Свои страницы ошибок</span></div>
@@ -207,6 +333,34 @@ function onErrInput(c: number, ev: Event): void {
       панель перегенерирует конфиг nginx и проверит его (<b>nginx -t</b>),
       при ошибке изменения откатятся.
     </div>
+
+    <!-- защита каталога -->
+    <AppModal :open="authOpen"
+              :title="authDirId ? 'Пользователь каталога' : 'Защита каталога паролем'"
+              @close="authOpen = false">
+      <div v-if="authErr" class="notice err">{{ authErr }}</div>
+      <div class="notice info">
+        Посетитель откроет каталог только после ввода логина и пароля
+        (HTTP Basic Auth). Пароль хранится в виде apr1-хэша.
+      </div>
+      <div class="field">
+        <label>Каталог (с / на концах)</label>
+        <input v-model="authPath" type="text" class="mono"
+               :disabled="!!authDirId" placeholder="/admin/">
+      </div>
+      <div class="field">
+        <label>Логин</label>
+        <input v-model="authLogin" type="text" class="mono"
+               autocomplete="off" placeholder="admin">
+      </div>
+      <PwField v-model="authPass" label="Пароль" />
+      <template #footer>
+        <button class="btn primary" :disabled="authBusy || !authPath.trim() || !authLogin.trim() || !authPass"
+                @click="authSave()">
+          <UiIcon name="check" :size="15" /> {{ authBusy ? 'Сохраняю…' : 'Защитить' }}</button>
+        <button class="btn" @click="authOpen = false">Отмена</button>
+      </template>
+    </AppModal>
 
     <!-- редирект -->
     <AppModal :open="redirOpen" :title="redirIndex >= 0 ? 'Изменить редирект' : 'Новый редирект'"
@@ -235,6 +389,10 @@ function onErrInput(c: number, ev: Event): void {
 </template>
 
 <style scoped>
+.auth-dir {
+  padding: 10px 0; border-bottom: 1px solid var(--border-2);
+}
+.auth-dir:last-of-type { border-bottom: 0; }
 .err-grid {
   display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;

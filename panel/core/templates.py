@@ -7,6 +7,7 @@
 """
 import os
 import re
+import hashlib
 import threading
 
 from .. import config
@@ -302,6 +303,46 @@ def site_listen_prefix(site):
     return (ip + ":") if ip else ""
 
 
+def auth_dir_path(site, path):
+    """Файл htpasswd для защищённого каталога (вне docroot)."""
+    root = os.path.join(CTX.home, "auth")
+    key = hashlib.sha1(
+        ("%s|%s" % (site["domain"], path)).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(root, "%s-%s.htpasswd" % (site["domain"], key))
+
+
+def write_auth_files(site):
+    """Пишет htpasswd для каталогов сайта. Возвращает текст ошибки или ''."""
+    if CTX.demo:
+        return ""
+    for a in site.get("auth_dirs") or []:
+        users = [u for u in (a.get("users") or [])
+                 if u.get("login") and u.get("hash")]
+        if not users:
+            continue
+        path = auth_dir_path(site, a.get("path") or "")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".hp-tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                for u in users:
+                    f.write("%s:%s\n" % (u["login"], u["hash"]))
+            try:
+                os.chmod(tmp, 0o640)
+            except OSError:
+                pass
+            os.replace(tmp, path)
+            try:
+                import grp
+                gid = grp.getgrnam("www-data").gr_gid
+                os.chown(path, 0, gid)
+            except (KeyError, OSError):
+                pass
+        except OSError as e:
+            return "htpasswd %s: %s" % (a.get("path"), e)
+    return ""
+
+
 # Один писатель конфигов за раз: фоновое создание сайта и правка карточки
 # иначе могут переплести nginx -t и откаты (один откатит чужой конфиг)
 CONF_LOCK = threading.RLock()
@@ -320,6 +361,9 @@ def _write_site_configs_impl(site, old_domain=None):
     domain = site["domain"]
     docroot = utils.safe_join("/", site["docroot"].lstrip("/")) \
         if os.path.isabs(site["docroot"]) else site["docroot"]
+    auth_err = write_auth_files(site)
+    if auth_err:
+        return False, auth_err
     # движок Omro (cld): веб-корень — вложенная папка public/
     if site.get("engine_cld"):
         docroot = docroot.rstrip("/") + "/public"
@@ -428,6 +472,22 @@ def _write_site_configs_impl(site, old_domain=None):
         # --- дополнительные домены уже в server_name; редиректы,
         #     страницы ошибок и hotlink — отдельными блоками -----------
         extra_blocks = []
+        for a in site.get("auth_dirs") or []:
+            apath = str(a.get("path") or "")
+            if not re.match(
+                    r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]+/$", apath) or \
+                    ".." in apath:
+                continue
+            users = [u for u in (a.get("users") or [])
+                     if u.get("login") and u.get("hash")]
+            if not users:
+                continue
+            extra_blocks.append(
+                "    # HostPanel: защищённый каталог %s\n"
+                "    location ^~ %s {\n"
+                "        auth_basic \"HostPanel: защищённый каталог\";\n"
+                "        auth_basic_user_file %s;\n"
+                "    }" % (apath, apath, auth_dir_path(site, apath)))
         for r in site.get("redirects") or []:
             src = str(r.get("from") or "").strip()
             dst = str(r.get("to") or "").strip()
