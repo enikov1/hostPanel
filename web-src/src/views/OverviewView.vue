@@ -175,7 +175,7 @@ function mbText(bytes: number | undefined): string {
 
 function gbText(bytes: number | undefined): string {
   const gb = (Number(bytes) || 0) / 1024 ** 3;
-  return gb.toFixed(gb >= 10 ? 1 : 2) + ' GB';
+  return gb.toFixed(gb >= 100 ? 1 : 2) + ' GB';
 }
 
 function swapText(): string {

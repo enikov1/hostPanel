@@ -279,7 +279,8 @@ onMounted(() => { void load(); });
                     <button class="btn sm" title="Изменить роль, владельца, NAT и пул"
                             @click="openEdit(r)">
                       <UiIcon name="edit" :size="13" /> Изменить</button>
-                    <button class="btn sm" title="Удалить запись IP из панели"
+                    <button v-if="!r.detected" class="btn sm"
+                            title="Удалить внешний IP из панели"
                             @click="removeIp(r)">
                       <UiIcon name="trash" :size="13" /></button>
                   </div>
