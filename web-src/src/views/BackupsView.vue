@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /* ============ Страница «Резервные копии» (старый id 'backups') ============ */
-import { ref, onMounted } from 'vue';
+import { ref, reactive, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, downloadFile } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
@@ -9,13 +9,72 @@ import { fmtSize, fmtDate } from '../lib/format';
 import UiIcon from '../components/UiIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
+import UiSelect from '../components/ui/UiSelect.vue';
 
-interface Backup { id: string; created: string; size: number; sites?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean }
+interface Backup { id: string; created: string; size: number; sites?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean; remote?: string }
 
 const loading = ref(true);
 const backups = ref<Backup[]>([]);
 const route = useRoute();
 const router = useRouter();
+
+/* ---------- удалённое хранилище ---------- */
+const remoteDlg = ref(false);
+const remoteBusy = ref(false);
+const remoteTestBusy = ref(false);
+const remotePassSet = ref(false);
+const remote = reactive({
+  enabled: false, proto: 'ftps', host: '', port: 21,
+  user: '', pass: '', path: '/hostpanel-backups',
+});
+
+async function loadRemote(): Promise<void> {
+  try {
+    const d = await api('/api/backups/remote');
+    remote.enabled = !!d.enabled;
+    remote.proto = d.proto || 'ftps';
+    remote.host = d.host || '';
+    remote.port = Number(d.port) || 21;
+    remote.user = d.user || '';
+    remote.path = d.path || '/hostpanel-backups';
+    remote.pass = '';
+    remotePassSet.value = !!d.pass_set;
+  } catch (e) { /* тихо */ }
+}
+
+function remoteOpen(): void {
+  void loadRemote();
+  remoteDlg.value = true;
+}
+
+async function remoteSave(): Promise<void> {
+  if (remoteBusy.value) return;
+  remoteBusy.value = true;
+  try {
+    const r = await api('/api/backups/remote/save', { method: 'POST', body: {
+      enabled: remote.enabled, proto: remote.proto, host: remote.host,
+      port: Number(remote.port), user: remote.user, pass: remote.pass,
+      path: remote.path,
+    } });
+    toast(r.message);
+    remoteDlg.value = false;
+  } catch (e) { toastErr(e); }
+  remoteBusy.value = false;
+}
+
+async function remoteTest(): Promise<void> {
+  if (remoteTestBusy.value) return;
+  remoteTestBusy.value = true;
+  try {
+    const r = await api('/api/backups/remote/test', { method: 'POST', body: {
+      enabled: remote.enabled, proto: remote.proto, host: remote.host,
+      port: Number(remote.port), user: remote.user, pass: remote.pass,
+      path: remote.path,
+    } });
+    toast(r.message);
+  } catch (e) { toastErr(e); }
+  remoteTestBusy.value = false;
+}
 
 async function load(): Promise<void> {
   try {
@@ -30,6 +89,7 @@ async function load(): Promise<void> {
 
 onMounted(() => {
   void load();
+  void loadRemote();
   // ссылка с «Обзора»: /backups?create=1 должна сразу открыть диалог
   if (route.query.create === '1') {
     createBackupDlg();
@@ -112,6 +172,10 @@ async function dlBackup(b: Backup): Promise<void> {
       <div class="toolbar">
         <button class="btn primary" @click="createBackupDlg()">
           <UiIcon name="plus" :size="15" />Создать резервную копию</button>
+        <button class="btn" @click="remoteOpen()">
+          <UiIcon name="up" :size="15" />Хранилище</button>
+        <span v-if="remote.enabled && remote.host" class="pill ok">
+          <span class="dot"></span>удалённо: {{ remote.host }}</span>
         <span class="tb-spacer"></span>
         <span class="muted" style="font-size:13px">Копий: {{ backups.length }}</span>
       </div>
@@ -120,13 +184,18 @@ async function dlBackup(b: Backup): Promise<void> {
         <div class="twrap">
           <table>
             <thead><tr>
-              <th>Дата</th><th>Состав</th><th>Размер</th><th></th>
+              <th>Дата</th><th>Состав</th><th>Размер</th><th>Удалённо</th><th></th>
             </tr></thead>
             <tbody>
               <tr v-for="b in backups" :key="b.id">
                 <td class="mono">{{ fmtDate(b.created) }}</td>
                 <td>{{ (b.sites || []).join(', ') || '—' }}<template v-if="b.with_db"> + MySQL</template><template v-if="b.with_pg"> + PostgreSQL</template><template v-if="b.with_mail"> + почта</template></td>
                 <td>{{ fmtSize(b.size) }}</td>
+                <td>
+                  <span v-if="b.remote === 'ok'" class="pill ok" title="Загружено в удалённое хранилище">удалённо ✓</span>
+                  <span v-else-if="b.remote" class="pill warn" :title="b.remote">не загружено</span>
+                  <span v-else class="faint">—</span>
+                </td>
                 <td>
                   <div class="actions-cell">
                     <button class="btn sm" title="Скачать копию" @click="dlBackup(b)">
@@ -159,6 +228,64 @@ async function dlBackup(b: Backup): Promise<void> {
         <button class="btn primary" :disabled="creating" @click="createBackup()">
           <UiIcon name="archive" :size="15" /> Создать</button>
         <button class="btn" @click="crtDlg = false">Отмена</button>
+      </template>
+    </AppModal>
+
+    <!-- удалённое хранилище -->
+    <AppModal :open="remoteDlg" title="Удалённое хранилище копий"
+              @close="remoteDlg = false">
+      <UiCheckbox v-model="remote.enabled">
+        Загружать каждую новую копию в удалённое хранилище
+      </UiCheckbox>
+      <div class="row">
+        <div class="field" style="flex:1">
+          <label>Протокол</label>
+          <UiSelect v-model="remote.proto"
+                    :options="[{ value: 'ftps', label: 'FTPS (TLS, рекомендуется)' },
+                               { value: 'ftp', label: 'FTP (без шифрования)' }]" />
+        </div>
+        <div class="field" style="width:110px">
+          <label>Порт</label>
+          <input v-model.number="remote.port" type="number" min="1" max="65535">
+        </div>
+      </div>
+      <div class="field">
+        <label>Хост</label>
+        <input v-model="remote.host" type="text" class="mono"
+               placeholder="backup.example.com">
+      </div>
+      <div class="row">
+        <div class="field" style="flex:1">
+          <label>Пользователь</label>
+          <input v-model="remote.user" type="text" class="mono" autocomplete="off">
+        </div>
+        <div class="field" style="flex:1">
+          <label>Пароль</label>
+          <input v-model="remote.pass" type="password" autocomplete="new-password"
+                 :placeholder="remotePassSet ? 'сохранён — оставьте пустым' : 'пароль FTP'">
+        </div>
+      </div>
+      <div class="field">
+        <label>Папка на сервере</label>
+        <input v-model="remote.path" type="text" class="mono"
+               placeholder="/hostpanel-backups">
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          Папка создаётся автоматически. Локальная копия остаётся на сервере
+          независимо от результата загрузки.
+        </div>
+      </div>
+      <div class="notice info">
+        Поддерживается FTP и FTPS (явный TLS). Для FTPS используйте
+        сертификат хранилища; самоподписанный сертификат не принимается.
+        Пароль хранится в state.json (0600) и не отдаётся в интерфейс.
+      </div>
+      <template #footer>
+        <button class="btn primary" :disabled="remoteBusy" @click="remoteSave()">
+          <UiIcon name="check" :size="15" /> {{ remoteBusy ? 'Сохраняю…' : 'Сохранить' }}</button>
+        <button class="btn" :disabled="remoteTestBusy || !remote.host"
+                @click="remoteTest()">
+          {{ remoteTestBusy ? 'Проверяю…' : 'Проверить соединение' }}</button>
+        <button class="btn" @click="remoteDlg = false">Закрыть</button>
       </template>
     </AppModal>
   </div>

@@ -47,6 +47,27 @@ def backups_delete(handler, body):
     return done("копия удалена")
 
 
+@get("/api/backups/remote")
+def backups_remote_get(handler, qs):
+    return ok(**backup.remote_settings())
+
+
+@post("/api/backups/remote/save")
+def backups_remote_save(handler, body):
+    okc, msg = backup.save_remote(body)
+    if not okc:
+        return err(msg, 400)
+    return done(msg)
+
+
+@post("/api/backups/remote/test")
+def backups_remote_test(handler, body):
+    okc, msg = backup.remote_test(body)
+    if not okc:
+        return err(msg, 400)
+    return ok(message=msg)
+
+
 # ------------------------------------------------------------------ БД ---
 @get("/api/db")
 def db_list(handler, qs):

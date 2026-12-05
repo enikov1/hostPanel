@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 
 from .. import utils
-from ..context import CTX, run, have
+from ..context import CTX, STATE_LOCK, run, have
 
 
 def create(site_ids=None, with_db=True, include_mail=False):
@@ -102,7 +102,14 @@ def create(site_ids=None, with_db=True, include_mail=False):
             "created": utils.now_str(),
             "sites": [s["domain"] for s in sites],
             "with_db": bool(dumped), "with_pg": bool(pg_dumped),
-            "with_mail": bool(mail_dumped), "status": "готов"}
+            "with_mail": bool(mail_dumped), "remote": "", "status": "готов"}
+    # удалённое хранилище: локальная копия остаётся в любом случае
+    if os.path.exists(path):
+        rok, rmsg = remote_upload(path)
+        meta["remote"] = "ok" if rok else rmsg
+        if not rok:
+            store.notify("Копия создана, но не загружена в хранилище: %s"
+                         % rmsg, "warn")
     store.data.setdefault("backups", []).insert(0, meta)
     _retention()
     store.notify("Резервная копия создана (%s)" % utils.human_size(meta["size"]))
@@ -267,3 +274,151 @@ def delete(bid):
         store.data["backups"].remove(meta)
         store.save()
     return True, ""
+
+
+# ------------------------------------------------- удалённое хранилище ----
+REMOTE_DEFAULT = {
+    "enabled": False, "proto": "ftps", "host": "", "port": 21,
+    "user": "", "pass": "", "path": "/hostpanel-backups",
+}
+
+
+def remote_settings(mask=True):
+    cfg = dict(REMOTE_DEFAULT)
+    raw = CTX.store.data.get("settings", {}).get("backup_remote") or {}
+    if isinstance(raw, dict):
+        cfg.update({k: raw[k] for k in REMOTE_DEFAULT if k in raw})
+    if mask:
+        cfg = {k: v for k, v in cfg.items() if k != "pass"}
+        cfg["pass_set"] = bool(raw.get("pass") if isinstance(raw, dict)
+                               else False)
+    return cfg
+
+
+def _remote_validate(body):
+    import re as _re
+    proto = str(body.get("proto") or "ftps").lower()
+    if proto not in ("ftp", "ftps"):
+        return None, "протокол: ftp или ftps"
+    host = str(body.get("host") or "").strip()
+    if not host and not bool(body.get("enabled")):
+        # выключенное хранилище можно сохранить без заполненных полей
+        return {"enabled": False, "proto": proto, "host": "", "port": 21,
+                "user": "", "pass": "", "path": "/hostpanel-backups"}, ""
+    if not _re.match(r"^[A-Za-z0-9.\-]{1,253}$", host) or ".." in host:
+        return None, "некорректный хост FTP"
+    try:
+        port = int(body.get("port") or 21)
+    except (TypeError, ValueError):
+        return None, "некорректный порт"
+    if not (1 <= port <= 65535):
+        return None, "порт вне диапазона"
+    user = str(body.get("user") or "").strip()[:128]
+    if not user:
+        return None, "укажите пользователя FTP"
+    path = str(body.get("path") or "/").strip() or "/"
+    if not path.startswith("/") or ".." in path or len(path) > 400:
+        return None, "путь должен начинаться с / и не содержать .."
+    password = body.get("pass")
+    if password is None or password == "":
+        old = CTX.store.data.get("settings", {}).get("backup_remote", {})
+        password = old.get("pass", "") if isinstance(old, dict) else ""
+    if len(str(password)) > 500:
+        return None, "слишком длинный пароль"
+    return {"enabled": bool(body.get("enabled")),
+            "proto": proto, "host": host, "port": port, "user": user,
+            "pass": str(password), "path": path}, ""
+
+
+def save_remote(body):
+    cfg, err = _remote_validate(body)
+    if not cfg:
+        return False, err
+    with STATE_LOCK:
+        CTX.store.data.setdefault("settings", {})["backup_remote"] = cfg
+        CTX.store.save()
+    CTX.store.log_action("Бэкапы: сохранено удалённое хранилище %s"
+                         % cfg["host"])
+    return True, "удалённое хранилище сохранено"
+
+
+def _curl_cfg(cfg):
+    """Временный curl-config 0600: пароль не виден в ps."""
+    def q(v):
+        return str(v).replace("\\", "\\\\").replace('"', '\\"')
+    fd, path = tempfile.mkstemp(prefix="hp-curl-", suffix=".conf")
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write('user = "%s:%s"\n' % (q(cfg["user"]), q(cfg["pass"])))
+        f.write("connect-timeout = 20\n")
+        f.write("max-time = 1800\n")
+        f.write("fail\n")
+    return path
+
+
+def _remote_url(cfg, filename=""):
+    from urllib.parse import quote
+    base = cfg["path"].rstrip("/")
+    url = "ftp://%s:%d%s/" % (cfg["host"], cfg["port"],
+                             quote(base, safe="/"))
+    if filename:
+        url += quote(filename)
+    return url
+
+
+def remote_test(cfg=None):
+    if CTX.demo:
+        return True, "демо: соединение с хранилищем успешно"
+    if cfg is None:
+        cfg = remote_settings(mask=False)
+    okc, err = _remote_validate(cfg)
+    if okc is None:
+        return False, err
+    curl_cfg = _curl_cfg(okc)
+    try:
+        cmd = ["curl", "--config", curl_cfg, "--silent", "--show-error",
+               "--list-only"]
+        if okc["proto"] == "ftps":
+            cmd.append("--ssl-reqd")
+        cmd.append(_remote_url(okc))
+        code, out, errs = run(cmd, timeout=60)
+        if code != 0:
+            return False, (errs or out or "FTP: ошибка соединения")[:300]
+        return True, "соединение установлено, файлов в папке: %d" % len(
+            [x for x in (out or "").splitlines() if x.strip()])
+    finally:
+        try:
+            os.remove(curl_cfg)
+        except OSError:
+            pass
+
+
+def remote_upload(local_path):
+    """Загружает готовый архив в удалённое хранилище. (ok, message)."""
+    cfg = remote_settings(mask=False)
+    if not cfg.get("enabled"):
+        return True, ""
+    okc, err = _remote_validate(cfg)
+    if okc is None:
+        return False, err
+    if not os.path.isfile(local_path):
+        return False, "локальный архив не найден"
+    curl_cfg = _curl_cfg(okc)
+    try:
+        cmd = ["curl", "--config", curl_cfg, "--silent", "--show-error",
+               "--ftp-create-dirs", "-T", local_path]
+        if okc["proto"] == "ftps":
+            cmd.append("--ssl-reqd")
+        cmd.append(_remote_url(okc, os.path.basename(local_path)))
+        code, out, errs = run(cmd, timeout=1800)
+        if code != 0:
+            return False, (errs or out or "FTP: ошибка загрузки")[:300]
+        return True, "архив загружен в %s" % okc["host"]
+    finally:
+        try:
+            os.remove(curl_cfg)
+        except OSError:
+            pass
