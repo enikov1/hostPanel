@@ -72,6 +72,24 @@ def mail_box_test(handler, body):
     return done(msg)
 
 
+@get("/api/mail/boxes/quota")
+def mail_box_quota(handler, qs):
+    email = qs.get("email", [""])[0]
+    data, e = mail_core.quota_usage(email)
+    if e:
+        return err(e, 400)
+    return ok(**data)
+
+
+@post("/api/mail/boxes/quota")
+def mail_box_quota_save(handler, body):
+    okc, msg = mail_core.set_quota(
+        str(body.get("email") or ""), body.get("quota_mb"))
+    if not okc:
+        return err(msg, 400)
+    return done(msg)
+
+
 @post("/api/mail/aliases/save")
 def mail_alias_save(handler, body):
     okc, msg = mail_core.save_alias(

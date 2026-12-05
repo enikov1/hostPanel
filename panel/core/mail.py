@@ -25,6 +25,7 @@ DOVECOT_USERS = "/etc/dovecot/users"
 POSTFIX_DOMAINS = "/etc/postfix/vmailbox_domains"
 POSTFIX_VMAILBOX = "/etc/postfix/vmailbox"
 DOVECOT_CONF = "/etc/dovecot/conf.d/99-hostpanel.conf"
+DOVECOT_QUOTA_CONF = "/etc/dovecot/conf.d/99-hostpanel-quota.conf"
 POSTFIX_ALIASES = "/etc/postfix/vmail_aliases"
 
 _DOMAIN_RE = (r"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
@@ -86,8 +87,62 @@ def status():
 
 def list_all():
     data = _state()
+    for m in data["mailboxes"]:
+        m.setdefault("quota_mb", 0)
     return {"domains": data["domains"], "mailboxes": data["mailboxes"],
             "aliases": data.get("aliases", [])}
+
+
+def _quota_block():
+    """Конфиг Dovecot для квот (2.3). Для 2.4 синтаксис другой — не
+    включаем, чтобы не сломать существующую почту."""
+    return """# HostPanel: квоты почтовых ящиков
+mail_plugins = $mail_plugins quota
+
+protocol imap {
+  mail_plugins = $mail_plugins imap_quota
+}
+
+plugin {
+  quota = maildir:User quota
+}
+"""
+
+
+def _quota_conf_write(enabled):
+    try:
+        if enabled:
+            _write(DOVECOT_QUOTA_CONF, _quota_block(), mode=0o644)
+        else:
+            try:
+                os.remove(DOVECOT_QUOTA_CONF)
+            except OSError:
+                pass
+        return True, ""
+    except OSError as e:
+        return False, str(e)
+
+
+def _quota_conf_ok():
+    if not have("doveconf"):
+        return True, ""
+    code, out, err = run(["doveconf", "-n"], timeout=30)
+    if code == 0:
+        return True, ""
+    return False, (err or out or "doveconf: ошибка конфигурации")[:300]
+
+
+def _quota_line_email(line):
+    return line.split(":", 1)[0]
+
+
+def _line_with_quota(line, quota_mb):
+    """Добавляет/заменяет userdb_quota_rule в строке passwd-file."""
+    parts = line.split(":", 7)
+    base = ":".join(parts[:7])
+    if quota_mb and quota_mb > 0:
+        return base + ":userdb_quota_rule=*:storage=%dM" % quota_mb
+    return base + ":"
 
 
 # ------------------------------------------------------------ инфраструктура
@@ -357,12 +412,13 @@ def _users_lines():
         return [l.rstrip("\n") for l in f if l.strip()]
 
 
-def _user_line(email, pwhash):
-    """Строка passwd-формата: user:hash:uid:gid::home::"""
+def _user_line(email, pwhash, quota_mb=0):
+    """Строка passwd-формата: user:hash:uid:gid::home::[quota]."""
     local, _, domain = email.partition("@")
     uid, gid = _vmail_uid(), _vmail_gid()
     home = os.path.join(VMAIL_HOME, domain, local)
-    return "%s:%s:%s:%s::%s::" % (email, pwhash, uid, gid, home)
+    line = "%s:%s:%s:%s::%s::" % (email, pwhash, uid, gid, home)
+    return _line_with_quota(line, int(quota_mb or 0))
 
 
 def _line_email(line):
@@ -452,20 +508,106 @@ def set_password(email, password):
     if CTX.demo:
         return False, "в демо-режиме недоступно"
     data = _state()
-    if not any(m["email"] == email for m in data["mailboxes"]):
+    box = next((m for m in data["mailboxes"] if m["email"] == email), None)
+    if not box:
         return False, "ящик не найден"
     try:
         pwhash = _hash_password(password)
     except RuntimeError as e:
         return False, str(e)
-    users = [_user_line(email, pwhash) if _line_email(l) == email
-             else l for l in _users_lines()]
+    users = [_user_line(email, pwhash, int(box.get("quota_mb") or 0))
+             if _line_email(l) == email else l for l in _users_lines()]
     if not any(_line_email(l) == email for l in users):
         return False, "ящик не найден в /etc/dovecot/users"
     _save_users(users)
     _reload_services(restart_dovecot=True)
     CTX.store.log_action("Изменён пароль ящика %s" % email)
     return True, "пароль ящика %s изменён" % email
+
+
+def quota_usage(email):
+    """Занято в Maildir и текущая квота ящика (МБ)."""
+    email = (email or "").strip().lower()
+    if not _email_safe(email):
+        return None, "некорректный адрес ящика"
+    data = _state()
+    box = next((m for m in data["mailboxes"] if m["email"] == email), None)
+    if not box:
+        return None, "ящик не найден"
+    used = utils.dir_size(_maildir(email))
+    return {"email": email, "used_bytes": used,
+            "quota_mb": int(box.get("quota_mb") or 0)}, ""
+
+
+def set_quota(email, quota_mb):
+    """Квота ящика через Dovecot quota (Dovecot 2.3).
+
+    Конфиг квот включается только при первой квоте и проверяется
+    doveconf -n; при ошибке файлы и состояние откатываются.
+    """
+    email = (email or "").strip().lower()
+    if not _email_safe(email):
+        return False, "некорректный адрес ящика"
+    try:
+        quota_mb = int(quota_mb or 0)
+    except (TypeError, ValueError):
+        return False, "некорректный размер квоты"
+    if not (0 <= quota_mb <= 102400):
+        return False, "квота: 0 (без ограничения) — 102400 МБ"
+    if CTX.demo:
+        return True, "демо: квота изменена"
+    data = _state()
+    box = next((m for m in data["mailboxes"] if m["email"] == email), None)
+    if not box:
+        return False, "ящик не найден"
+    if _dovecot_version() >= (2, 4):
+        return False, ("квоты ящиков поддерживаются для Dovecot 2.3; "
+                       "на 2.4 конфигурация квот отличается и пока не "
+                       "включается автоматически")
+    users = _users_lines()
+    if not any(_line_email(l) == email for l in users):
+        return False, "ящик не найден в /etc/dovecot/users"
+    old_users = "\n".join(users) + ("\n" if users else "")
+    try:
+        old_quota_conf = _read(DOVECOT_QUOTA_CONF)
+    except OSError:
+        old_quota_conf = ""
+    new_users = [_line_with_quota(l, quota_mb)
+                 if _line_email(l) == email else l for l in users]
+    any_quota = any(int(m.get("quota_mb") or 0) > 0
+                    for m in data["mailboxes"] if m["email"] != email)
+    any_quota = any_quota or quota_mb > 0
+    try:
+        _save_users(new_users)
+        okc, err = _quota_conf_write(any_quota)
+        if not okc:
+            raise RuntimeError(err)
+        okc, err = _quota_conf_ok()
+        if not okc:
+            raise RuntimeError(err)
+        okc, err = _reload_services(restart_dovecot=True)
+        if not okc:
+            raise RuntimeError(err)
+    except Exception as e:  # noqa: BLE001
+        # откат: прежние строки и прежний конфиг квот
+        try:
+            _save_users([l for l in old_users.splitlines() if l.strip()])
+            if old_quota_conf:
+                _write(DOVECOT_QUOTA_CONF, old_quota_conf)
+            else:
+                try:
+                    os.remove(DOVECOT_QUOTA_CONF)
+                except OSError:
+                    pass
+            _reload_services(restart_dovecot=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return False, "квота не применена: %s" % str(e)[:200]
+    box["quota_mb"] = quota_mb
+    CTX.store.save()
+    CTX.store.log_action("Почта: квота %s = %d МБ" % (email, quota_mb))
+    return True, ("квота ящика %s: %d МБ" % (email, quota_mb)
+                  if quota_mb else "квота ящика %s снята" % email)
 
 
 def remove_mailbox(email):

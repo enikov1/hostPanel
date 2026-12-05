@@ -6,7 +6,7 @@ import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
 import { genPassword } from '../lib/pw';
 import { copyText } from '../lib/clipboard';
-import { fmtDate } from '../lib/format';
+import { fmtDate, fmtSize } from '../lib/format';
 import UiIcon from '../components/UiIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import PwField from '../components/PwField.vue';
@@ -170,6 +170,41 @@ async function mailBoxTest(email: string): Promise<void> {
   } catch (e) { toastErr(e); }
 }
 
+/* ---------- квота ящика ---------- */
+const quotaOpen = ref(false);
+const quotaEmail = ref('');
+const quotaMb = ref(0);
+const quotaUsed = ref(0);
+const quotaLoading = ref(false);
+const quotaBusy = ref(false);
+
+async function mailBoxQuotaDlg(email: string): Promise<void> {
+  quotaEmail.value = email;
+  quotaOpen.value = true;
+  quotaLoading.value = true;
+  quotaUsed.value = 0;
+  quotaMb.value = 0;
+  try {
+    const d = await api('/api/mail/boxes/quota?email=' + encodeURIComponent(email));
+    quotaUsed.value = Number(d.used_bytes) || 0;
+    quotaMb.value = Number(d.quota_mb) || 0;
+  } catch (e) { toastErr(e); }
+  quotaLoading.value = false;
+}
+
+async function mailBoxQuotaSave(): Promise<void> {
+  if (quotaBusy.value) return;
+  quotaBusy.value = true;
+  try {
+    const r = await api('/api/mail/boxes/quota', { method: 'POST',
+      body: { email: quotaEmail.value, quota_mb: Number(quotaMb.value) || 0 } });
+    toast(r.message);
+    quotaOpen.value = false;
+    await load();
+  } catch (e) { toastErr(e); }
+  quotaBusy.value = false;
+}
+
 /* ---------- DNS-записи почты: SPF/DKIM/DMARC ---------- */
 const dnsOpen = ref(false);
 const dnsLoading = ref(false);
@@ -329,16 +364,18 @@ onBeforeUnmount(() => { unmounted = true; });
           </div>
           <div class="twrap">
             <table>
-              <thead><tr><th>Ящик</th><th>Домен</th><th>Создан</th><th></th></tr></thead>
+              <thead><tr><th>Ящик</th><th>Домен</th><th>Квота</th><th>Создан</th><th></th></tr></thead>
               <tbody>
-                <tr v-if="!mailboxes.length"><td colspan="4" class="muted">ящиков нет</td></tr>
+                <tr v-if="!mailboxes.length"><td colspan="5" class="muted">ящиков нет</td></tr>
                 <tr v-for="m in mailboxes" :key="m.email">
                   <td class="mono"><b>{{ m.email }}</b></td>
                   <td class="muted">{{ m.domain }}</td>
+                  <td>{{ m.quota_mb ? m.quota_mb + ' МБ' : '—' }}</td>
                   <td class="muted">{{ fmtDate(m.created) }}</td>
                   <td>
                     <div class="actions-cell">
                       <button class="btn sm" @click="mailBoxTest(m.email)">Тест доставки</button>
+                      <button class="btn sm" @click="mailBoxQuotaDlg(m.email)">Квота</button>
                       <button class="btn sm" @click="mailBoxPwDlg(m.email)">Пароль</button>
                       <button class="btn sm icon danger" @click="mailBoxDel(m.email)">
                         <UiIcon name="trash" :size="14" /></button>
@@ -442,6 +479,37 @@ onBeforeUnmount(() => { unmounted = true; });
       </div>
       <template #footer>
         <button class="btn primary" @click="boxCreatedOpen = false; load()">Готово</button>
+      </template>
+    </AppModal>
+
+    <!-- квота ящика -->
+    <AppModal :open="quotaOpen" :title="'Квота ящика ' + quotaEmail"
+              @close="quotaOpen = false">
+      <div v-if="quotaLoading" class="empty loading">Считаю занятое место…</div>
+      <template v-else>
+        <div class="kv" style="margin-bottom:12px">
+          <b>Занято</b><span>{{ fmtSize(quotaUsed) }}</span>
+          <b>Текущая квота</b><span>{{ quotaMb ? quotaMb + ' МБ' : 'без ограничения' }}</span>
+        </div>
+        <div class="field">
+          <label>Квота, МБ (0 — без ограничения)</label>
+          <input v-model.number="quotaMb" type="number" min="0" max="102400">
+          <div class="faint" style="font-size:11.5px;margin-top:4px">
+            Ограничение действует при доставке и для IMAP: при заполнении
+            письма перестанут приниматься. Поддерживается Dovecot 2.3.
+          </div>
+        </div>
+        <div class="notice info">
+          Панель проверит конфиг Dovecot и перезапустит службу; при ошибке
+          изменения откатятся. Существующие письма не удаляются, даже если
+          ящик уже больше новой квоты.
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn primary" :disabled="quotaBusy || quotaLoading"
+                @click="mailBoxQuotaSave()">
+          <UiIcon name="check" :size="15" /> {{ quotaBusy ? 'Сохраняю…' : 'Сохранить' }}</button>
+        <button class="btn" @click="quotaOpen = false">Отмена</button>
       </template>
     </AppModal>
 
