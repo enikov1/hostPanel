@@ -11,6 +11,7 @@ export const me = reactive({
 export const session = reactive({
   defaultPw: false,
   version: '',
+  ipBlocked: false,
   /** подготовленный шаг 2FA welcome-мастера */
   wizard2fa: null as any,
 });

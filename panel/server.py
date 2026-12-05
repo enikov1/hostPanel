@@ -178,6 +178,28 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     # -- аутентификация ------------------------------------------------------
+    def _ip_allowed(self, ip):
+        """IP-allowlist панели. Loopback разрешён всегда, чтобы не
+        заблокировать восстановление через SSH-туннель/CLI."""
+        import ipaddress
+        allow = CTX.store.data.get("settings", {}).get(
+            "panel_allow_ips") or []
+        if not allow:
+            return True
+        try:
+            addr = ipaddress.ip_address(ip or "")
+        except ValueError:
+            return False
+        if addr.is_loopback:
+            return True
+        for item in allow:
+            try:
+                if addr in ipaddress.ip_network(str(item), strict=False):
+                    return True
+            except ValueError:
+                continue
+        return False
+
     def _auth(self):
         """(токен сессии | None, is_cli) — CLI-токен принимается вторым,
         аварийный одноразовый код сброса пароля — третьим (только POST
@@ -210,11 +232,17 @@ class Handler(BaseHTTPRequestHandler):
         if not route.startswith("/api/"):
             return self.send_json({"ok": False, "error": "не найдено"}, 404)
         if route == "/api/login-state":
+            allowed = self._ip_allowed(self._client_ip())
             return self.send_json({
-                "auth": bool(auth.check_session(self)),
+                "auth": bool(allowed and auth.check_session(self)),
                 "default_password": bool(
                     CTX.store.creds.get("is_default")),
+                "ip_blocked": not allowed,
                 "version": config.VERSION})
+        if not self._ip_allowed(self._client_ip()):
+            return self.send_json(
+                {"ok": False, "error": "доступ к панели с этого IP "
+                 "запрещён (Настройки → Безопасность)"}, 403)
         token, is_cli = self._auth()
         if not token and not is_cli:
             return self.send_json({"ok": False, "error": "требуется вход"},
@@ -239,6 +267,10 @@ class Handler(BaseHTTPRequestHandler):
         self._body = None
         self._oversized = False
         route = urllib.parse.urlparse(self.path).path
+        if not self._ip_allowed(self._client_ip()):
+            return self.send_json(
+                {"ok": False, "error": "доступ к панели с этого IP "
+                 "запрещён (Настройки → Безопасность)"}, 403)
         if route == "/api/login":
             return self.handle_login()
         if route == "/api/cli/login":

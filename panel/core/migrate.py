@@ -29,7 +29,7 @@ from ..state import default_security
 # ключи настроек, разрешённые к переносу
 SETTINGS_KEYS = ("theme", "backup_retention", "auto_backup_cron",
                 "auto_backup_enabled", "health_interval", "fm_restricted",
-                "notify")
+                "notify", "password_policy")
 # поля сайта, переносимые при экспорте
 SITE_KEYS = ("domain", "parent", "enabled", "maintenance", "webserver",
              "php", "php_modules", "docroot", "security", "node", "fpm",

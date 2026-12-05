@@ -2,6 +2,7 @@
 """API: бэкапы, базы данных, cron, брандмауэр, файловый менеджер."""
 import json
 import os
+import re
 import urllib.parse
 
 from .. import config, utils
@@ -755,6 +756,42 @@ def settings_save(handler, body):
             return err("интервал проверок должен быть числом")
     if "fm_restricted" in body:
         sset["fm_restricted"] = bool(body["fm_restricted"])
+    if isinstance(body.get("password_policy"), dict):
+        src = body["password_policy"]
+        cur = sset.setdefault("password_policy", {})
+        try:
+            ml = int(src.get("min_len", cur.get("min_len", 10)))
+        except (TypeError, ValueError):
+            return err("минимальная длина пароля — число")
+        if not (8 <= ml <= 64):
+            return err("минимальная длина пароля: 8–64")
+        cur["min_len"] = ml
+        for k in ("upper", "digit", "special"):
+            if k in src:
+                cur[k] = bool(src[k])
+        sset["password_policy"] = cur
+    if "panel_allow_ips" in body:
+        import ipaddress
+        raw = body.get("panel_allow_ips") or []
+        if isinstance(raw, str):
+            raw = re.split(r"[\s,;]+", raw)
+        if not isinstance(raw, list):
+            return err("некорректный список IP")
+        nets = []
+        for item in raw[:50]:
+            item = str(item or "").strip()
+            if not item:
+                continue
+            try:
+                net = ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                return err("некорректный IP/CIDR: %s" % item[:60])
+            if net.prefixlen == 0:
+                continue  # 0.0.0.0/0 = разрешены все, это пустой фильтр
+            text = str(net)
+            if text not in nets:
+                nets.append(text)
+        sset["panel_allow_ips"] = nets
     if "expert_mode" in body:
         sset["expert_mode"] = bool(body["expert_mode"])
     # эти галочки раньше не сохранялись вовсе: UI показывал «сохранено»,
@@ -820,6 +857,24 @@ def notify_test(handler, body):
     return done("тестовое уведомление отправлено")
 
 
+def _password_policy_error(pw):
+    pol = CTX.store.data.get("settings", {}).get("password_policy") or {}
+    try:
+        min_len = int(pol.get("min_len", 10))
+    except (TypeError, ValueError):
+        min_len = 10
+    min_len = max(8, min(64, min_len))
+    if len(pw or "") < min_len:
+        return "пароль слишком короткий — минимум %d символов" % min_len
+    if pol.get("upper", True) and not any(c.isupper() for c in pw):
+        return "пароль должен содержать заглавную букву"
+    if pol.get("digit", True) and not any(c.isdigit() for c in pw):
+        return "пароль должен содержать цифру"
+    if pol.get("special", False) and not re.search(r"[^A-Za-zА-Яа-я0-9]", pw):
+        return "пароль должен содержать специальный символ"
+    return ""
+
+
 @post("/api/password/change")
 def password_change(handler, body):
     store = CTX.store
@@ -827,8 +882,9 @@ def password_change(handler, body):
     if not auth.verify(body.get("old", ""), store.creds):
         return err("текущий пароль указан неверно", 400)
     new_pw = body.get("new", "")
-    if len(new_pw) < 8:
-        return err("пароль слишком короткий — минимум 8 символов", 400)
+    pol_err = _password_policy_error(new_pw)
+    if pol_err:
+        return err(pol_err, 400)
     if new_pw == "admin":
         return err("пароль «admin» запрещён — придумайте надёжный", 400)
     from ..state import pbkdf2

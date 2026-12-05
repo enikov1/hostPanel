@@ -7,6 +7,7 @@ import UiIcon from '../components/UiIcon.vue';
 const props = defineProps<{
   defaultPw?: boolean;
   version?: string;
+  ipBlocked?: boolean;
   onLogin: (login: string, password: string, code?: string) => Promise<void>;
 }>();
 
@@ -52,6 +53,11 @@ async function submit(): Promise<void> {
         <div v-if="needCode" class="field"><label>Код из приложения (2FA)</label>
           <input v-model="code" type="text" class="mono" placeholder="123456"
                  autocomplete="one-time-code" inputmode="numeric" maxlength="6"></div>
+        <div v-if="ipBlocked" class="notice err" style="margin-bottom:12px">
+          Доступ к панели с этого IP запрещён в настройках безопасности.
+          Используйте разрешённую сеть/VPN или сбросьте список на сервере:
+          <b class="mono">sudo python3 -m panel --reset-panel-ips</b>.
+        </div>
         <div v-if="error" class="login-error" role="alert">{{ error }}</div>
         <button type="submit" class="btn primary w100" style="margin-top:14px"
                 :disabled="busy">Войти</button>

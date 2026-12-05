@@ -25,6 +25,8 @@ const settings = reactive({
   fm_restricted: true,
   weekly_report_enabled: false,
   public_status: false,
+  password_policy: { min_len: 10, upper: true, digit: true, special: false },
+  panel_allow_ips: '',
 });
 const expert = ref(!!me.expert);
 const ntSec = ref(false);
@@ -139,6 +141,14 @@ async function load(): Promise<void> {
   settings.fm_restricted = s.fm_restricted !== false;
   settings.weekly_report_enabled = !!s.weekly_report_enabled;
   settings.public_status = !!s.public_status;
+  const pp = s.password_policy || {};
+  settings.password_policy = {
+    min_len: Number(pp.min_len) || 10,
+    upper: pp.upper !== false,
+    digit: pp.digit !== false,
+    special: !!pp.special,
+  };
+  settings.panel_allow_ips = (s.panel_allow_ips || []).join('\n');
   const n = s.notify || { email: {}, tg: {} };
   const e = n.email || {}, t = n.tg || {};
   ntSec.value = !!(n.security || {}).enabled;
@@ -166,6 +176,13 @@ async function settingsSave(): Promise<void> {
       expert_mode: expert.value,
       weekly_report_enabled: settings.weekly_report_enabled,
       public_status: settings.public_status,
+      password_policy: {
+        min_len: Number(settings.password_policy.min_len) || 10,
+        upper: settings.password_policy.upper,
+        digit: settings.password_policy.digit,
+        special: settings.password_policy.special,
+      },
+      panel_allow_ips: settings.panel_allow_ips,
       notify: { security: { enabled: notifyEvents.security } },
       notify_events: { ...notifyEvents } } });
     toast(r.message);
@@ -538,6 +555,39 @@ onMounted(() => {
                     <span v-if="pwBusy" class="spinner" style="margin-right:6px"></span>
                     {{ pwBusy ? 'Меняю пароль…' : 'Сменить пароль' }}</button>
                 </form>
+              </div>
+              <div class="card">
+                <div class="card-h"><span class="card-t">Политика паролей и доступ к панели</span></div>
+                <div class="field" style="max-width:260px">
+                  <label>Минимальная длина пароля</label>
+                  <input v-model.number="settings.password_policy.min_len"
+                         type="number" min="8" max="64">
+                </div>
+                <UiCheckbox v-model="settings.password_policy.upper">
+                  Требовать заглавную букву</UiCheckbox>
+                <UiCheckbox v-model="settings.password_policy.digit">
+                  Требовать цифру</UiCheckbox>
+                <UiCheckbox v-model="settings.password_policy.special">
+                  Требовать специальный символ</UiCheckbox>
+                <div class="field" style="margin-top:12px">
+                  <label>Доступ к панели только с этих IP / CIDR</label>
+                  <textarea v-model="settings.panel_allow_ips" class="mono" rows="4"
+                            placeholder="например:&#10;203.0.113.10&#10;10.0.0.0/8"></textarea>
+                  <div class="faint" style="font-size:11.5px;margin-top:4px;line-height:1.55">
+                    По одному адресу в строке. Пусто — доступ разрешён всем.
+                    <b>127.0.0.1/::1 разрешены всегда</b>, чтобы не потерять
+                    доступ через SSH-туннель. Если заблокировали себя —
+                    на сервере выполните
+                    <b class="mono">sudo python3 -m panel --reset-panel-ips</b>.
+                  </div>
+                </div>
+                <div class="notice warn" style="margin-top:8px">
+                  Ограничение действует на вход и все API панели. Убедитесь,
+                  что ваш текущий IP в списке, прежде чем сохранять.
+                </div>
+                <button class="btn primary" style="margin-top:10px"
+                        @click="settingsSave()">
+                  <UiIcon name="check" :size="15" /> Сохранить политику</button>
               </div>
               <div class="card">
                 <div class="card-h"><span class="card-t">Безопасность входа</span></div>

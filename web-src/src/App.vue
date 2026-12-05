@@ -61,6 +61,7 @@ onMounted(async () => {
   const st = await loadLoginState();
   session.defaultPw = !!(st && st.default_password);
   session.version = st && st.version ? 'v' + st.version : '';
+  session.ipBlocked = !!(st && st.ip_blocked);
   if (!st || !st.auth) { authed.value = false; return; }
   try {
     Object.assign(me, await loadMeWithNetwork());
@@ -163,7 +164,8 @@ function applyThemeFromStorage(): void { /* тема применена в main.
   </div>
 
   <LoginView v-else-if="!authed" :default-pw="session.defaultPw"
-             :version="session.version" @login="doLogin" />
+             :version="session.version" :ip-blocked="session.ipBlocked"
+             @login="doLogin" />
 
   <Shell v-else @logout="doLogout">
     <router-view />

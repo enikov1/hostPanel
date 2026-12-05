@@ -33,7 +33,20 @@ def main():
     ap.add_argument("--weekly-report", action="store_true",
                     help="служебный режим для cron: еженедельный отчёт "
                          "администратору (e-mail/Telegram)")
+    ap.add_argument("--reset-panel-ips", action="store_true",
+                    help="сбросить IP-allowlist панели (аварийный доступ)")
     args = ap.parse_args()
+
+    if args.reset_panel_ips:
+        home = args.home or config.DEFAULT_HOME
+        from .state import _Flock
+        with _Flock(home):
+            set_context(False, home, Store(home, demo=False))
+            CTX.store.data["settings"]["panel_allow_ips"] = []
+            CTX.store.save()
+            CTX.store.log_action("Сброшен IP-allowlist панели (CLI)")
+            print("IP-allowlist панели сброшен — доступ снова разрешён всем.")
+        return
 
     if args.ssl_renew:
         home = args.home or config.DEFAULT_HOME

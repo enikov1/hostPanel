@@ -156,6 +156,9 @@ class Store:
                 "health_interval": 60,
                 "fm_restricted": True,
                 "default_ip": "",
+                "password_policy": {"min_len": 10, "upper": True,
+                                    "digit": True, "special": False},
+                "panel_allow_ips": [],
             },
             "sites": [],
             "ips": [],
@@ -230,6 +233,10 @@ class Store:
             self.data["ftp"] = {"accounts": []}
         self.data["ftp"].setdefault("accounts", [])
         self.data["settings"].setdefault("default_ip", "")
+        self.data["settings"].setdefault(
+            "password_policy", {"min_len": 10, "upper": True,
+                                "digit": True, "special": False})
+        self.data["settings"].setdefault("panel_allow_ips", [])
         self.data["settings"].setdefault("ssl_autorenew_enabled", True)
         self.data["settings"].setdefault("ssl_renew_cron", "30 3,15 * * *")
         self.data["settings"].setdefault("expert_mode", False)
