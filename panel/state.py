@@ -164,6 +164,7 @@ class Store:
             "ips": [],
             "dns": {"zones": []},
             "ftp": {"accounts": []},
+            "sftp": {"accounts": []},
             "dbs": [],
             "backups": [],
             "cron": [],
@@ -233,6 +234,10 @@ class Store:
         if not isinstance(self.data.get("ftp"), dict):
             self.data["ftp"] = {"accounts": []}
         self.data["ftp"].setdefault("accounts", [])
+        self.data.setdefault("sftp", {"accounts": []})
+        if not isinstance(self.data.get("sftp"), dict):
+            self.data["sftp"] = {"accounts": []}
+        self.data["sftp"].setdefault("accounts", [])
         self.data["settings"].setdefault("default_ip", "")
         self.data["settings"].setdefault(
             "password_policy", {"min_len": 10, "upper": True,
