@@ -641,6 +641,206 @@ def change_password(name, user, password, engine="mysql"):
     return ok, ("" if ok else (err or "").strip())
 
 
+# --------------------------------------------------- пользователи БД -------
+USER_PRIVS = ("all", "write", "read")
+PRIV_LABELS = {"all": "Все права", "write": "Чтение и запись",
+               "read": "Только чтение"}
+
+
+def _valid_host(host):
+    host = (host or "localhost").strip().lower()
+    if host in ("localhost", "127.0.0.1", "%"):
+        return host
+    if utils.valid_ip(host):
+        return host
+    return ""
+
+
+def db_users_detail(name, engine="mysql"):
+    """Пользователи базы: логин, хост, уровень прав."""
+    engine = engine or "mysql"
+    if not valid_name(name, engine):
+        return []
+    if CTX.demo:
+        return [{"user": name.replace("-", "_")[:14] + "_u",
+                 "host": "localhost", "privs": "all"},
+                {"user": "readonly", "host": "localhost", "privs": "read"}]
+    if not engine_ok(engine):
+        return []
+    if engine == "mysql":
+        code, out, _ = run(
+            ["mysql", "-N", "-B", "-e",
+             "SELECT User,Host,"
+             "IF(Select_priv='Y' AND Insert_priv='Y' AND Update_priv='Y' "
+             "AND Delete_priv='Y' AND Create_priv='Y' AND Drop_priv='Y' "
+             "AND Alter_priv='Y' AND Index_priv='Y' AND "
+             "Create_view_priv='Y' AND Show_view_priv='Y',"
+             "'all',"
+             "IF(Select_priv='Y' AND Insert_priv='N' AND Update_priv='N' "
+             "AND Delete_priv='N','read','write')) "
+             "FROM mysql.db WHERE Db='%s' ORDER BY User,Host;" % name],
+            as_root=True, timeout=30)
+        if code != 0:
+            return []
+        rows = []
+        for line in (out or "").splitlines():
+            p = line.split("\t")
+            if len(p) >= 3:
+                rows.append({"user": p[0], "host": p[1],
+                             "privs": p[2] or "write"})
+        return rows
+    code, out, _ = _pg_psql(
+        "SELECT rolname, 'localhost', "
+        "CASE WHEN has_database_privilege(rolname, '%s', 'CREATE') "
+        "THEN 'all' WHEN has_database_privilege(rolname, '%s', 'INSERT') "
+        "THEN 'write' ELSE 'read' END "
+        "FROM pg_roles WHERE rolcanlogin AND rolname <> 'postgres' AND "
+        "has_database_privilege(rolname, '%s', 'CONNECT') ORDER BY 1;"
+        % (name, name, name), timeout=30)
+    if code != 0:
+        return []
+    return [{"user": ln.split("|")[0], "host": "localhost",
+             "privs": (ln.split("|")[2] if len(ln.split("|")) > 2
+                       else "read")}
+            for ln in (out or "").splitlines() if ln.strip()]
+
+
+def _mysql_grant_sql(db, user, host, privs):
+    if privs == "all":
+        rights = "ALL PRIVILEGES"
+    elif privs == "read":
+        rights = "SELECT, SHOW VIEW"
+    else:
+        rights = "SELECT, INSERT, UPDATE, DELETE"
+    return ("GRANT %s ON `%s`.* TO '%s'@'%s'; FLUSH PRIVILEGES;"
+            % (rights, db, user, host))
+
+
+def create_db_user(name, user, password, engine="mysql", host="localhost",
+                   privs="all"):
+    """Создаёт отдельного пользователя базы. (ok, message)."""
+    engine = engine or "mysql"
+    if not valid_name(name, engine) or not valid_name(user, engine):
+        return False, ("имя базы/пользователя: латиница, цифры, «_», "
+                       "до 63 символов")
+    if privs not in USER_PRIVS:
+        return False, "недопустимый уровень прав"
+    if len(password or "") < 8:
+        return False, "пароль короче 8 символов"
+    host = _valid_host(host)
+    if not host:
+        return False, "некорректный хост (localhost, IP или %)"
+    if CTX.demo:
+        return True, "демо: пользователь создан"
+    if not engine_ok(engine):
+        return False, "СУБД %s не установлена" % engine_name(engine)
+    if engine == "mysql":
+        safe_pw = password.replace("\\", "\\\\").replace("'", "\\'")
+        sql = ("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';\n"
+               "ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n%s"
+               % (user, host, safe_pw, user, host, safe_pw,
+                  _mysql_grant_sql(name, user, host, privs)))
+        code, _, err = run(["mysql"], timeout=60, input_text=sql,
+                           as_root=True)
+        if code != 0:
+            return False, (err or "MySQL отклонил запрос").strip()
+        CTX.store.notify("Создан пользователь MySQL %s@%s для базы %s"
+                         % (user, host, name))
+        return True, "пользователь %s@%s создан" % (user, host)
+    # PostgreSQL: роли общие, хост определяется pg_hba.conf
+    safe_pw = password.replace("'", "''")
+    exists = _pg_psql("SELECT 1 FROM pg_roles WHERE rolname='%s';" % user,
+                      timeout=30)
+    create = "CREATE ROLE" if not (exists[1] or "").strip() else "ALTER ROLE"
+    stmts = ['%s "%s" LOGIN PASSWORD \'%s\';' % (create, user, safe_pw),
+             'GRANT CONNECT ON DATABASE "%s" TO "%s";' % (name, user),
+             'GRANT USAGE ON SCHEMA public TO "%s";' % user]
+    if privs == "read":
+        stmts += ['GRANT SELECT ON ALL TABLES IN SCHEMA public TO "%s";'
+                  % user,
+                  'GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO "%s";'
+                  % user]
+    else:
+        stmts += ['GRANT %s ON ALL TABLES IN SCHEMA public TO "%s";'
+                  % ("ALL PRIVILEGES" if privs == "all" else
+                     "SELECT, INSERT, UPDATE, DELETE", user),
+                  'GRANT %s ON ALL SEQUENCES IN SCHEMA public TO "%s";'
+                  % ("ALL PRIVILEGES" if privs == "all" else
+                     "USAGE, SELECT", user)]
+    code, _out, err = _pg_psql("\n".join(stmts), db=name, timeout=60)
+    if code != 0:
+        return False, (err or "PostgreSQL отклонил запрос").strip()
+    CTX.store.notify("Создан пользователь PostgreSQL %s для базы %s"
+                     % (user, name))
+    return True, "пользователь %s создан (PostgreSQL)" % user
+
+
+def set_db_user_privs(name, user, engine="mysql", host="localhost",
+                      privs="all"):
+    """Меняет набор прав существующего пользователя."""
+    engine = engine or "mysql"
+    if privs not in USER_PRIVS:
+        return False, "недопустимый уровень прав"
+    if not valid_name(name, engine) or not valid_name(user, engine):
+        return False, "некорректное имя базы или пользователя"
+    host = _valid_host(host)
+    if not host:
+        return False, "некорректный хост"
+    if CTX.demo:
+        return True, "демо: права изменены"
+    if not engine_ok(engine):
+        return False, "СУБД не установлена"
+    if engine == "mysql":
+        sql = ("REVOKE ALL PRIVILEGES ON `%s`.* FROM '%s'@'%s'; %s"
+               % (name, user, host,
+                  _mysql_grant_sql(name, user, host, privs)))
+        code, _, err = run(["mysql"], timeout=60, input_text=sql,
+                           as_root=True)
+        return (code == 0,
+                "" if code == 0 else (err or "MySQL отклонил запрос").strip())
+    stmts = [('REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public '
+              'FROM "%s";' % user)]
+    if privs == "read":
+        stmts.append('GRANT SELECT ON ALL TABLES IN SCHEMA public TO "%s";'
+                     % user)
+    else:
+        stmts.append('GRANT %s ON ALL TABLES IN SCHEMA public TO "%s";'
+                     % ("ALL PRIVILEGES" if privs == "all" else
+                        "SELECT, INSERT, UPDATE, DELETE", user))
+    code, _out, err = _pg_psql("\n".join(stmts), db=name, timeout=60)
+    return (code == 0,
+            "" if code == 0 else (err or "PostgreSQL отклонил запрос").strip())
+
+
+def drop_db_user(name, user, engine="mysql", host="localhost"):
+    """Удаляет пользователя БД, не трогая саму базу."""
+    engine = engine or "mysql"
+    if not valid_name(name, engine) or not valid_name(user, engine):
+        return False, "некорректное имя базы или пользователя"
+    host = _valid_host(host)
+    if not host:
+        return False, "некорректный хост"
+    if CTX.demo:
+        return True, "демо: пользователь удалён"
+    if not engine_ok(engine):
+        return False, "СУБД не установлена"
+    if engine == "mysql":
+        if user == name:
+            return False, ("нельзя удалить основного пользователя базы — "
+                           "он создан вместе с базой")
+        sql = "DROP USER IF EXISTS '%s'@'%s'; FLUSH PRIVILEGES;" % (
+            user, host)
+        code, _, err = run(["mysql"], timeout=60, input_text=sql,
+                           as_root=True)
+        return (code == 0,
+                "" if code == 0 else (err or "MySQL отклонил запрос").strip())
+    if user == name:
+        return False, "нельзя удалить владельца базы"
+    code, _out, err = _pg_psql('DROP ROLE "%s";' % user, timeout=60)
+    return (code == 0,
+            "" if code == 0 else (err or "роль владеет объектами").strip())
+
+
 # ----------------------------------------------------------- дамп/импорт ---
 def dump(name, engine="mysql"):
     """Дамп базы (SQL-текст) — для скачивания из панели."""

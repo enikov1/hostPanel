@@ -274,13 +274,20 @@ def site_server_names(site):
     """Имена сервера для конфигов: www добавляется ТОЛЬКО когда сайт
     действительно обслуживает www — флаг www у сайта или включён
     сниппет «редирект www → без www» (для редиректа www тоже нужен
-    в server_name). Поддомены всегда без www."""
+    в server_name). Поддомены всегда без www. Алиасы (дополнительные
+    домены) входят в server_name как есть."""
     domain = site["domain"]
-    if site.get("parent"):
-        return domain
-    want_www = bool(site.get("www")) or bool(
-        (site.get("snippets") or {}).get("www_redirect"))
-    return domain + (" www." + domain if want_www else "")
+    names = [domain]
+    if not site.get("parent"):
+        want_www = bool(site.get("www")) or bool(
+            (site.get("snippets") or {}).get("www_redirect"))
+        if want_www:
+            names.append("www." + domain)
+    for alias in site.get("aliases") or []:
+        alias = str(alias or "").strip().lower()
+        if alias and utils.valid_domain(alias) and alias not in names:
+            names.append(alias)
+    return " ".join(names)
 
 
 def site_listen_prefix(site):
@@ -418,6 +425,60 @@ def _write_site_configs_impl(site, old_domain=None):
                 "    location / {\n"
                 "        try_files $uri $uri/ /index.php?$query_string;\n"
                 "    }")
+        # --- дополнительные домены уже в server_name; редиректы,
+        #     страницы ошибок и hotlink — отдельными блоками -----------
+        extra_blocks = []
+        for r in site.get("redirects") or []:
+            src = str(r.get("from") or "").strip()
+            dst = str(r.get("to") or "").strip()
+            try:
+                code = int(r.get("code") or 301)
+            except (TypeError, ValueError):
+                code = 301
+            if not re.match(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*$", src):
+                continue
+            if code not in (301, 302):
+                code = 301
+            if dst.startswith("/"):
+                if not re.match(
+                        r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*$", dst):
+                    continue
+            elif not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d+)?"
+                              r"(/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*)?$",
+                              dst):
+                continue
+            extra_blocks.append(
+                "    # HostPanel: редирект %s\n"
+                "    location = %s { return %d %s; }"
+                % (src, src, code, dst))
+        err_pages = site.get("error_pages") or {}
+        err_locs = set()
+        for code_s, uri in sorted(err_pages.items()):
+            try:
+                code = int(code_s)
+            except (TypeError, ValueError):
+                continue
+            uri = str(uri or "").strip()
+            if code not in (400, 401, 403, 404, 405, 429, 500, 502, 503):
+                continue
+            if not re.match(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*$", uri):
+                continue
+            extra_blocks.append("    error_page %d %s;" % (code, uri))
+            err_locs.add(uri)
+        for uri in sorted(err_locs):
+            extra_blocks.append(
+                "    location = %s { internal; }" % uri)
+        if site.get("hotlink"):
+            extra_blocks.append(
+                "    # HostPanel: защита от hotlink\n"
+                "    location ~* \\.(?:jpe?g|png|gif|webp|svg|ico|css|js|"
+                "woff2?|ttf|eot)$ {\n"
+                "        valid_referers none blocked server_names;\n"
+                "        if ($invalid_referer) { return 403; }\n"
+                "    }")
+        if extra_blocks:
+            block = "\n".join(extra_blocks)
+            extra = (extra + "\n\n" + block) if extra.strip() else block
         upload_size = (snip.get("upload_size") or "").strip() or "64m"
         ssl = site.get("ssl") or {}
         ssl_listen = ""

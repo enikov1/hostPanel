@@ -44,7 +44,9 @@ const sorted = computed<Site[]>(() => {
 
 /* ---------- ячейки ---------- */
 function kindText(s: Site): string {
-  return s.ssl.kind === 'letsencrypt' ? "Let's Encrypt" : 'Самоподписанный';
+  if (s.ssl.kind === 'letsencrypt') return "Let's Encrypt";
+  if (s.ssl.kind === 'custom') return 'Свой сертификат';
+  return 'Самоподписанный';
 }
 
 function pillCls(s: Site): string {

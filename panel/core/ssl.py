@@ -10,7 +10,12 @@ from .. import utils
 
 
 def paths(domain):
-    d = os.path.join(CTX.home, "certs", domain)
+    if not utils.valid_domain(domain or ""):
+        raise ValueError("некорректный домен сертификата")
+    root = os.path.realpath(os.path.join(CTX.home, "certs"))
+    d = os.path.realpath(os.path.join(root, domain))
+    if d != root and not d.startswith(root + os.sep):
+        raise ValueError("путь сертификата вне папки панели")
     os.makedirs(d, exist_ok=True)
     return {"cert": os.path.join(d, domain + ".crt"),
             "key": os.path.join(d, domain + ".key"),
@@ -102,6 +107,111 @@ def delete(site):
         run(["certbot", "delete", "--cert-name", site["domain"], "-n"],
             timeout=60, as_root=True)
     CTX.store.notify("Сертификат удалён: %s" % site["domain"])
+    return True, ""
+
+
+def _pem_ok(text, marker):
+    return bool(text) and ("BEGIN " + marker) in text and \
+        ("END " + marker) in text
+
+
+def _openssl_stdin(args, pem):
+    """openssl, читающий PEM из stdin (без временных файлов)."""
+    return run(list(args) + ["-in", "/dev/stdin"], input_text=pem,
+               timeout=20)
+
+
+def issue_custom(site, cert_pem, key_pem, chain_pem=""):
+    """Загружает готовый сертификат (в т.ч. wildcard) и проверяет пару.
+
+    Ничего не пишем в конфиг, пока openssl не подтвердит, что сертификат
+    и ключ читаются и подходят друг другу.
+    """
+    domain = site["domain"]
+    cert_pem = str(cert_pem or "").strip()
+    key_pem = str(key_pem or "").strip()
+    chain_pem = str(chain_pem or "").strip()
+    if not _pem_ok(cert_pem, "CERTIFICATE"):
+        return False, "сертификат должен быть в PEM-формате (BEGIN CERTIFICATE)"
+    if not _pem_ok(key_pem, "PRIVATE KEY"):
+        return False, ("приватный ключ должен быть в PEM-формате "
+                       "(BEGIN PRIVATE KEY)")
+    if chain_pem and not _pem_ok(chain_pem, "CERTIFICATE"):
+        return False, "цепочка должна быть в PEM-формате (BEGIN CERTIFICATE)"
+    if len(cert_pem) + len(key_pem) + len(chain_pem) > 1_000_000:
+        return False, "файлы слишком большие (максимум 1 МБ суммарно)"
+    if CTX.demo:
+        site["ssl"] = {"kind": "custom", "domains": [domain],
+                       "expires": (dt.date.today() +
+                                   dt.timedelta(days=365)).isoformat()}
+        return True, ""
+    code, out, err = _openssl_stdin(["openssl", "x509", "-noout"],
+                                    cert_pem)
+    if code != 0:
+        return False, ("сертификат не читается: %s"
+                       % ((err or out or "ошибка openssl")[:200]))
+    code, out, err = _openssl_stdin(["openssl", "pkey", "-noout"], key_pem)
+    if code != 0:
+        return False, ("ключ не читается: %s"
+                       % ((err or out or "ошибка openssl")[:200]))
+    # для RSA-сертификата ключ обязан совпадать с сертификатом
+    code1, out1, _ = _openssl_stdin(
+        ["openssl", "x509", "-noout", "-modulus"], cert_pem)
+    code2, out2, _ = _openssl_stdin(
+        ["openssl", "rsa", "-noout", "-modulus"], key_pem)
+    if code1 == 0 and code2 == 0 and out1.strip() != out2.strip():
+        return False, "приватный ключ не соответствует сертификату"
+    code, san, _ = _openssl_stdin(
+        ["openssl", "x509", "-noout", "-ext", "subjectAltName"], cert_pem)
+    domains = re.findall(r"DNS:([^,\s]+)", san or "")
+    if not domains:
+        code, subj, _ = _openssl_stdin(
+            ["openssl", "x509", "-noout", "-subject"], cert_pem)
+        m = re.search(r"CN\s*=\s*([^,/\s]+)", subj or "")
+        if m:
+            domains = [m.group(1)]
+    if not domains:
+        return False, "в сертификате не найден домен (CN/SAN)"
+    domains = [d.lower() for d in domains if utils.valid_domain(d)]
+    if not domains:
+        return False, "в сертификате нет корректных доменных имён"
+    if domain not in domains and not any(
+            d.startswith("*.") and domain.endswith(d[1:])
+            for d in domains):
+        return False, ("сертификат выдан для %s, а не для %s"
+                       % (", ".join(domains[:5]), domain))
+    code, end, _ = _openssl_stdin(
+        ["openssl", "x509", "-noout", "-enddate"], cert_pem)
+    expires = ""
+    m = re.search(r"notAfter=(.+)", end or "")
+    if m:
+        try:
+            expires = _eu.parsedate_to_datetime(
+                m.group(1).strip()).date().isoformat()
+        except (TypeError, ValueError):
+            expires = ""
+    code, issuer, _ = _openssl_stdin(
+        ["openssl", "x509", "-noout", "-issuer"], cert_pem)
+    code, subject, _ = _openssl_stdin(
+        ["openssl", "x509", "-noout", "-subject"], cert_pem)
+    p = paths(domain)
+    full = cert_pem + ("\n" + chain_pem if chain_pem else "") + "\n"
+    try:
+        with open(p["cert"], "w", encoding="utf-8") as f:
+            f.write(full)
+        with open(p["key"], "w", encoding="utf-8") as f:
+            f.write(key_pem + "\n")
+        os.chmod(p["key"], 0o600)
+    except OSError as e:
+        return False, "не удалось сохранить сертификат: %s" % e
+    site["ssl"] = {
+        "kind": "custom",
+        "domains": domains,
+        "expires": expires,
+        "subject": re.sub(r"^subject=\s*", "", (subject or "").strip()),
+        "issuer": re.sub(r"^issuer=\s*", "", (issuer or "").strip()),
+    }
+    CTX.store.notify("Загружен свой SSL-сертификат для %s" % domain)
     return True, ""
 
 

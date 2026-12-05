@@ -200,6 +200,11 @@ class Store:
             site.setdefault("maintenance", False)
             # IP-привязка сайта: пусто = все интерфейсы (старое поведение)
             site.setdefault("ip", "")
+            # дополнительные домены, редиректы, страницы ошибок, hotlink
+            site.setdefault("aliases", [])
+            site.setdefault("redirects", [])
+            site.setdefault("error_pages", {})
+            site.setdefault("hotlink", False)
             sec = site.setdefault("security", default_security())
             for key, val in default_security().items():
                 sec.setdefault(key, val)

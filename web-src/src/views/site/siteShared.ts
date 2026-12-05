@@ -29,6 +29,10 @@ export interface Site {
   fpm?: { pm: string; max_children: number; start_servers: number; min_spare?: number; max_spare?: number };
   perf?: { gzip?: boolean; static_cache?: boolean; hsts?: boolean; http2?: boolean };
   snippets?: { www_redirect?: boolean; admin_path?: string; admin_ip?: string; upload_size?: string };
+  aliases?: string[];
+  redirects?: { from: string; to: string; code: number }[];
+  error_pages?: Record<string, string>;
+  hotlink?: boolean;
   [k: string]: any;
 }
 
@@ -68,6 +72,10 @@ export const siteState = reactive({
   f_node: null as { enabled: boolean; version: string; port: number; script: string } | null,
   f_perf: { gzip: false, static_cache: false, hsts: false, http2: false },
   f_snippets: { www_redirect: false, admin_path: 'admin', admin_ip: '', upload_size: '' },
+  f_aliases: [] as string[],
+  f_redirects: [] as { from: string; to: string; code: number }[],
+  f_error_pages: {} as Record<string, string>,
+  f_hotlink: false,
   fpmReco: '',
 });
 
@@ -108,6 +116,16 @@ export function fillSiteState(s: Site, phpData: { versions: Record<string, strin
     admin_ip: snip.admin_ip || '',
     upload_size: snip.upload_size || '',
   };
+  siteState.f_aliases = [...(s.aliases || [])];
+  siteState.f_redirects = (s.redirects || []).map((r) => ({
+    from: r.from, to: r.to, code: r.code || 301,
+  }));
+  siteState.f_error_pages = { ...(s.error_pages || {}) };
+  for (const code of ['403', '404', '500', '502', '503']) {
+    if (siteState.f_error_pages[code] === undefined)
+      siteState.f_error_pages[code] = '';
+  }
+  siteState.f_hotlink = !!s.hotlink;
   siteState.fpmReco = '';
 }
 
@@ -153,6 +171,12 @@ export function buildSaveBody(): Record<string, unknown> {
       admin_ip: siteState.f_snippets.admin_ip,
       upload_size: siteState.f_snippets.upload_size,
     },
+    aliases: [...siteState.f_aliases],
+    redirects: siteState.f_redirects.map((r) => ({
+      from: r.from, to: r.to, code: Number(r.code) || 301,
+    })),
+    error_pages: { ...siteState.f_error_pages },
+    hotlink: siteState.f_hotlink,
   };
 }
 

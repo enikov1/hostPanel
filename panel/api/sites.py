@@ -205,7 +205,8 @@ def _create_site_impl(body, report=None):
                  "version": str(body.get("node_version") or "20")[:10],
                  "port": node_port,
                  "script": str(body.get("node_script") or "app.js")[:200]},
-        "security": {}, "created": utils.now_str(), "db_id": 0}
+        "security": {}, "created": utils.now_str(), "db_id": 0,
+        "aliases": [], "redirects": [], "error_pages": {}, "hotlink": False}
     site["security"] = default_security()
     if site["webserver"] == "static":
         site["php"] = ""
@@ -576,6 +577,75 @@ def update_site(handler, body):
             v = str(body["snippets"]["upload_size"] or "").strip()
             snip["upload_size"] = v if v in ("64m", "128m", "256m", "512m",
                                              "1g", "2g") else ""
+    if isinstance(body.get("error_pages"), dict):
+        allowed = (400, 401, 403, 404, 405, 429, 500, 502, 503)
+        pages = {}
+        for k, v in body["error_pages"].items():
+            try:
+                code = int(k)
+            except (TypeError, ValueError):
+                continue
+            if code not in allowed:
+                continue
+            uri = str(v or "").strip()
+            if not uri:
+                continue
+            if not _re.match(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*$", uri) \
+                    or ".." in uri:
+                return err("некорректный путь страницы ошибок: %s" % uri[:60])
+            pages[str(code)] = uri
+        site["error_pages"] = pages
+    if "aliases" in body:
+        raw = body.get("aliases") or []
+        if not isinstance(raw, list):
+            return err("некорректный список доменов-алиасов")
+        aliases = []
+        for a in raw[:20]:
+            a = str(a or "").strip().lower()
+            if not a:
+                continue
+            if not utils.valid_domain(a):
+                return err("некорректный домен-алиас: %s" % a[:60])
+            if a == site["domain"]:
+                return err("алиас совпадает с основным доменом")
+            if a not in aliases:
+                aliases.append(a)
+        site["aliases"] = aliases
+    if "redirects" in body:
+        raw = body.get("redirects") or []
+        if not isinstance(raw, list):
+            return err("некорректный список редиректов")
+        redirects = []
+        for r in raw[:50]:
+            if not isinstance(r, dict):
+                continue
+            src = str(r.get("from") or "").strip()
+            dst = str(r.get("to") or "").strip()
+            try:
+                code = int(r.get("code") or 301)
+            except (TypeError, ValueError):
+                code = 301
+            if not src or not dst:
+                continue
+            if not _re.match(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*$", src) \
+                    or ".." in src:
+                return err("некорректный путь редиректа: %s" % src[:60])
+            if dst.startswith("/"):
+                if not _re.match(
+                        r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*$", dst) \
+                        or ".." in dst:
+                    return err("некорректный адрес редиректа: %s" % dst[:60])
+            elif not _re.match(
+                    r"^https?://[A-Za-z0-9.\-]+(:\d+)?"
+                    r"(/[A-Za-z0-9._~!$&'()*+,;=:@%/\-]*)?$", dst):
+                return err("адрес редиректа должен быть путём или http(s)-"
+                           "ссылкой: %s" % dst[:60])
+            if code not in (301, 302):
+                return err("код редиректа — 301 или 302")
+            redirects.append({"from": src, "to": dst, "code": code})
+        site["redirects"] = redirects
+    if "hotlink" in body:
+        site["hotlink"] = bool(body["hotlink"])
     if "enabled" in body:
         site["enabled"] = bool(body["enabled"])
     # Выключенный сайт должен отдавать заглушку 503, а не обычный конфиг:
@@ -727,6 +797,27 @@ def issue_ssl(handler, body):
         templates.write_site_configs(site)
         return done("сертификат для %s выпущен" % site["domain"])
     return err(errc, 500)
+
+
+@post("/api/sites/ssl_custom")
+def upload_ssl_custom(handler, body):
+    """Загрузка своего сертификата (в т.ч. wildcard) из PEM."""
+    site, e = site_or_404(body)
+    if e:
+        return e
+    cert = str(body.get("cert") or "")
+    key = str(body.get("key") or "")
+    chain = str(body.get("chain") or "")
+    if not cert or not key:
+        return err("укажите сертификат и приватный ключ", 400)
+    okc, errc = ssl_mod.issue_custom(site, cert, key, chain)
+    if not okc:
+        return err(errc, 400)
+    okc2, errc2 = templates.write_site_configs(site)
+    if not okc2:
+        return err("сертификат сохранён, но конфиг не применён: %s"
+                   % errc2, 500)
+    return done("свой сертификат для %s применён" % site["domain"])
 
 
 @post("/api/sites/ssl_delete")

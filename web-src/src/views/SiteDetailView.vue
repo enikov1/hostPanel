@@ -14,6 +14,7 @@ import TabPhp from './site/TabPhp.vue';
 import TabNode from './site/TabNode.vue';
 import TabSsl from './site/TabSsl.vue';
 import TabSecurity from './site/TabSecurity.vue';
+import TabExtras from './site/TabExtras.vue';
 import TabConf from './site/TabConf.vue';
 import TabStats from './site/TabStats.vue';
 import TabLoad from './site/TabLoad.vue';
@@ -34,6 +35,7 @@ const TABS: { id: string; t: string; expert?: boolean }[] = [
   { id: 'node', t: 'Node.js' },
   { id: 'ssl', t: 'SSL' },
   { id: 'sec', t: 'Фильтры' },
+  { id: 'extras', t: 'Дополнительно' },
   { id: 'conf', t: 'Конфиги', expert: true },
   { id: 'stats', t: 'Статистика' },
   { id: 'load', t: 'Нагрузка' },
@@ -148,6 +150,7 @@ watch(() => route.params.id, (v, old) => {
       <TabNode v-else-if="activeTab === 'node'" />
       <TabSsl v-else-if="activeTab === 'ssl'" />
       <TabSecurity v-else-if="activeTab === 'sec'" />
+      <TabExtras v-else-if="activeTab === 'extras'" />
       <TabConf v-else-if="activeTab === 'conf' && me.expert" />
       <TabStats v-else-if="activeTab === 'stats'" />
       <TabLoad v-else-if="activeTab === 'load'" />

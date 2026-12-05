@@ -160,6 +160,55 @@ def db_users(handler, qs):
     return ok(users=db_mod.users(name, engine))
 
 
+@get("/api/db/users_full")
+def db_users_full(handler, qs):
+    name = (qs.get("name", [""])[0] or "").lower()
+    engine = (qs.get("engine", ["mysql"])[0] or "mysql")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    return ok(users=db_mod.db_users_detail(name, engine),
+              priv_labels=db_mod.PRIV_LABELS)
+
+
+@post("/api/db/users/create")
+def db_user_create(handler, body):
+    name = str(body.get("name") or "").lower()
+    user = str(body.get("user") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    okc, msg = db_mod.create_db_user(
+        name, user, str(body.get("password") or ""), engine,
+        str(body.get("host") or "localhost"),
+        str(body.get("privs") or "all"))
+    if not okc:
+        return err(msg, 400)
+    return done(msg)
+
+
+@post("/api/db/users/privs")
+def db_user_privs(handler, body):
+    name = str(body.get("name") or "").lower()
+    user = str(body.get("user") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    okc, msg = db_mod.set_db_user_privs(
+        name, user, engine, str(body.get("host") or "localhost"),
+        str(body.get("privs") or "all"))
+    if not okc:
+        return err(msg, 400)
+    return done("права пользователя %s обновлены" % user)
+
+
+@post("/api/db/users/drop")
+def db_user_drop(handler, body):
+    name = str(body.get("name") or "").lower()
+    user = str(body.get("user") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    okc, msg = db_mod.drop_db_user(
+        name, user, engine, str(body.get("host") or "localhost"))
+    if not okc:
+        return err(msg, 400)
+    return done("пользователь %s удалён" % user)
+
+
 @post("/api/db/pass")
 def db_pass(handler, body):
     """Смена пароля пользователя базы данных."""

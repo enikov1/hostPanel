@@ -8,7 +8,7 @@ const sqlHist = moduleRef<string[]>([]);
 
 <script setup lang="ts">
 /* ============ Страница «Базы данных» (старый id 'dbs') ============ */
-import { ref, computed, onMounted, nextTick } from 'vue';
+import { ref, computed, onMounted, nextTick, reactive } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, apiForm, downloadFile } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
@@ -210,6 +210,97 @@ async function dbPassSave(): Promise<void> {
     pwDlg.value = false;
     pwDoneDlg.value = true;
   } catch (e) { toastErr(e); }
+}
+
+/* ---------- пользователи базы (отдельные логины/права/хосты) ---------- */
+const usrDlg = ref(false);
+const usrName = ref('');
+const usrEngine = ref('mysql');
+const usrList = ref<any[]>([]);
+const usrLoading = ref(false);
+const usrErr = ref('');
+const usrBusy = ref(false);
+const usrPrivLabels = ref<Record<string, string>>({
+  all: 'Все права', write: 'Чтение и запись', read: 'Только чтение',
+});
+const usrForm = reactive({
+  user: '', host: 'localhost', password: '', privs: 'all',
+});
+const usrCreated = ref<{ user: string; host: string; pass: string } | null>(null);
+
+async function dbUsersLoad(): Promise<void> {
+  usrLoading.value = true;
+  usrErr.value = '';
+  try {
+    const d = await api('/api/db/users_full?name=' +
+      encodeURIComponent(usrName.value) + '&engine=' +
+      encodeURIComponent(usrEngine.value));
+    usrList.value = d.users || [];
+    if (d.priv_labels) usrPrivLabels.value = d.priv_labels;
+  } catch (e: any) { usrErr.value = (e && e.message) || String(e); }
+  usrLoading.value = false;
+}
+
+async function dbUsersDlg(name: string, engine?: string): Promise<void> {
+  usrName.value = name;
+  usrEngine.value = engine || 'mysql';
+  usrDlg.value = true;
+  usrForm.user = '';
+  usrForm.host = 'localhost';
+  usrForm.privs = 'all';
+  usrForm.password = genPassword();
+  await dbUsersLoad();
+}
+
+async function dbUserCreate(): Promise<void> {
+  if (usrBusy.value) return;
+  usrBusy.value = true;
+  usrErr.value = '';
+  try {
+    const r = await api('/api/db/users/create', { method: 'POST', body: {
+      name: usrName.value,
+      user: usrForm.user.trim().toLowerCase(),
+      password: usrForm.password,
+      host: usrForm.host,
+      privs: usrForm.privs,
+      engine: usrEngine.value,
+    } });
+    toast(r.message);
+    usrCreated.value = {
+      user: usrForm.user.trim().toLowerCase(),
+      host: usrForm.host,
+      pass: usrForm.password,
+    };
+    usrForm.user = '';
+    usrForm.password = genPassword();
+    await dbUsersLoad();
+  } catch (e: any) { usrErr.value = (e && e.message) || String(e); }
+  usrBusy.value = false;
+}
+
+async function dbUserPrivs(u: any, privs: string): Promise<void> {
+  try {
+    const r = await api('/api/db/users/privs', { method: 'POST', body: {
+      name: usrName.value, user: u.user, host: u.host,
+      privs, engine: usrEngine.value } });
+    toast(r.message);
+    await dbUsersLoad();
+  } catch (e) { toastErr(e); }
+}
+
+function dbUserDrop(u: any): void {
+  confirmDlg('Удалить пользователя базы?',
+    'Пользователь ' + u.user + '@' + u.host + ' потеряет доступ к базе ' +
+    usrName.value + '. Сама база и её данные не удаляются.',
+    async () => {
+      try {
+        const r = await api('/api/db/users/drop', { method: 'POST', body: {
+          name: usrName.value, user: u.user, host: u.host,
+          engine: usrEngine.value } });
+        toast(r.message);
+        await dbUsersLoad();
+      } catch (e) { toastErr(e); }
+    });
 }
 
 /* ---------- сервис базы: очистка, кодировка, обслуживание ---------- */
@@ -493,6 +584,9 @@ function dbDel(name: string, engine: string): void {
                     <button class="btn sm" title="Изменить пароль"
                             @click="dbPassDlg(db.name, db.engine || 'mysql')">
                       <UiIcon name="lock" :size="14" /> Пароль</button>
+                    <button class="btn sm" title="Пользователи, права и удалённый доступ"
+                            @click="dbUsersDlg(db.name, db.engine || 'mysql')">
+                      <UiIcon name="server" :size="14" /> Пользователи</button>
                     <button v-if="me.expert" class="btn sm" title="SQL-запросы к базе"
                             @click="dbSqlDlg(db.name, db.engine || 'mysql')">
                       <UiIcon name="term" :size="14" /> SQL</button>
@@ -686,6 +780,104 @@ function dbDel(name: string, engine: string): void {
         <button class="btn primary" :disabled="impBusy" @click="dbImportRun()">
           <UiIcon name="up" :size="15" /> Импортировать</button>
         <button class="btn" @click="impDlg = false">Отмена</button>
+      </template>
+    </AppModal>
+
+    <!-- ======== пользователи базы ======== -->
+    <AppModal :open="usrDlg"
+              :title="'Пользователи базы «' + usrName + '» — ' + engName(usrEngine)"
+              wide @close="usrDlg = false">
+      <div v-if="usrErr" class="notice err">{{ usrErr }}</div>
+      <div class="notice info">
+        Отдельные логины позволяют выдать разработчику только чтение или
+        доступ с конкретного IP. Хост <b class="mono">%</b> разрешает
+        подключение снаружи — при этом MySQL должен слушать внешний
+        интерфейс, а порт 3306 открыт в брандмауэре.
+        <template v-if="usrEngine === 'pg'">
+          В PostgreSQL хост задаётся в pg_hba.conf, а права — на таблицы.
+        </template>
+      </div>
+      <div v-if="usrLoading" class="empty loading">Загружаю пользователей…</div>
+      <template v-else>
+        <div class="twrap">
+          <table>
+            <thead><tr><th>Логин</th><th>Хост</th><th>Права</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="u in usrList" :key="u.user + '@' + u.host">
+                <td><b class="mono">{{ u.user }}</b></td>
+                <td class="mono">{{ u.host }}</td>
+                <td>
+                  <UiSelect :model-value="u.privs"
+                            :options="[
+                              { value: 'all', label: 'Все права' },
+                              { value: 'write', label: 'Чтение и запись' },
+                              { value: 'read', label: 'Только чтение' }]"
+                            @update:model-value="(v) => dbUserPrivs(u, String(v))" />
+                </td>
+                <td>
+                  <button class="btn sm danger" title="Удалить пользователя"
+                          @click="dbUserDrop(u)">
+                    <UiIcon name="trash" :size="13" /></button>
+                </td>
+              </tr>
+              <tr v-if="!usrList.length">
+                <td colspan="4" class="empty">Пользователей нет.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card-h" style="margin:16px 0 8px">
+          <span class="card-t">Добавить пользователя</span>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1">
+            <label>Логин</label>
+            <input v-model="usrForm.user" type="text" class="mono"
+                   placeholder="developer" autocomplete="off">
+          </div>
+          <div class="field" style="flex:1">
+            <label>Хост</label>
+            <input v-model="usrForm.host" type="text" class="mono"
+                   placeholder="localhost, IP или %">
+          </div>
+          <div class="field" style="flex:1">
+            <label>Права</label>
+            <UiSelect v-model="usrForm.privs"
+                      :options="[
+                        { value: 'all', label: 'Все права' },
+                        { value: 'write', label: 'Чтение и запись' },
+                        { value: 'read', label: 'Только чтение' }]" />
+          </div>
+        </div>
+        <PwField v-model="usrForm.password" label="Пароль"
+                 hint="Минимум 8 символов. Сохраните пароль — он показывается только сейчас." />
+      </template>
+      <template #footer>
+        <button class="btn primary" :disabled="usrBusy || !usrForm.user.trim()"
+                @click="dbUserCreate()">
+          <UiIcon name="plus" :size="15" /> {{ usrBusy ? 'Создаю…' : 'Создать пользователя' }}</button>
+        <button class="btn" @click="usrDlg = false">Закрыть</button>
+      </template>
+    </AppModal>
+
+    <!-- ======== пользователь создан ======== -->
+    <AppModal :open="!!usrCreated" title="Пользователь базы создан"
+              @close="usrCreated = null">
+      <template v-if="usrCreated">
+        <div class="notice ok">Сохраните реквизиты — пароль больше не покажется.</div>
+        <CredRow k="База" :v="usrName" />
+        <CredRow k="Пользователь" :v="usrCreated.user + '@' + usrCreated.host" />
+        <CredRow k="Пароль" :v="usrCreated.pass" />
+        <div class="faint" style="font-size:12px;margin-top:8px">
+          Сервер (хост): <b class="mono">localhost</b>
+          <template v-if="usrCreated.host === '%'">
+            · доступ разрешён с любого адреса (нужен открытый порт 3306 и
+            MySQL на внешнем интерфейсе)</template>
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn primary" @click="usrCreated = null">Понятно</button>
       </template>
     </AppModal>
 

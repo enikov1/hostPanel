@@ -122,7 +122,45 @@ function arr(a: string[] | undefined): string {
 }
 
 function sslKindText(kind: string): string {
-  return kind === 'letsencrypt' ? "Let's Encrypt" : 'Самоподписанный';
+  if (kind === 'letsencrypt') return "Let's Encrypt";
+  if (kind === 'custom') return 'Свой сертификат';
+  return 'Самоподписанный';
+}
+
+/* ---------- свой сертификат (в т.ч. wildcard) ---------- */
+const customOpen = ref(false);
+const customBusy = ref(false);
+const customErr = ref('');
+const customCert = ref('');
+const customKey = ref('');
+const customChain = ref('');
+
+function customDlg(): void {
+  customErr.value = '';
+  customCert.value = '';
+  customKey.value = '';
+  customChain.value = '';
+  customOpen.value = true;
+}
+
+async function customUpload(): Promise<void> {
+  if (customBusy.value) return;
+  customBusy.value = true;
+  customErr.value = '';
+  try {
+    const r = await api('/api/sites/ssl_custom', { method: 'POST', body: {
+      id: s()!.id,
+      cert: customCert.value,
+      key: customKey.value,
+      chain: customChain.value,
+    } });
+    toast(r.message);
+    customOpen.value = false;
+    await refreshSite();
+  } catch (e: any) {
+    customErr.value = (e && e.message) || String(e);
+  }
+  customBusy.value = false;
 }
 
 /* ---------- пилюля дней до конца сертификата ---------- */
@@ -180,6 +218,8 @@ function issuerText(site: Site): string {
             <UiIcon name="shield" :size="15" /> Выпустить Let's Encrypt</button>
           <button class="btn" :disabled="!!sslBusy" @click="sslIssue('selfsigned')">
             <UiIcon name="lock" :size="15" /> Самоподписанный</button>
+          <button class="btn" :disabled="!!sslBusy" @click="customDlg()">
+            <UiIcon name="up" :size="15" /> Загрузить свой</button>
         </div>
       </div>
     </template>
@@ -203,6 +243,8 @@ function issuerText(site: Site): string {
         <div class="row" style="margin-top:14px">
           <button class="btn primary" :disabled="!!sslBusy" @click="sslIssue('letsencrypt')">
             <UiIcon name="refresh" :size="15" /> Перевыпустить</button>
+          <button class="btn" :disabled="!!sslBusy" @click="customDlg()">
+            <UiIcon name="up" :size="15" /> Загрузить свой</button>
           <button class="btn danger" :disabled="!!sslBusy" @click="sslDel()">
             <UiIcon name="trash" :size="15" /> Удалить сертификат</button>
         </div>
@@ -263,6 +305,39 @@ function issuerText(site: Site): string {
       </template>
       <template #footer>
         <button class="btn primary" @click="dnsFullOpen = false">Понятно</button>
+      </template>
+    </AppModal>
+
+    <!-- загрузка своего сертификата -->
+    <AppModal :open="customOpen" title="Загрузить свой SSL-сертификат" wide
+              @close="customOpen = false">
+      <div v-if="customErr" class="notice err">{{ customErr }}</div>
+      <div class="notice info">
+        PEM-файлы: сертификат, приватный ключ и (при необходимости)
+        цепочка промежуточных сертификатов. Wildcard-сертификат
+        <span class="mono">*.домен</span> тоже поддерживается — панель
+        проверит, что он выдан для этого сайта.
+      </div>
+      <div class="field">
+        <label>Сертификат (BEGIN CERTIFICATE)</label>
+        <textarea v-model="customCert" class="mono" rows="6"
+                  placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+      </div>
+      <div class="field">
+        <label>Приватный ключ (BEGIN PRIVATE KEY)</label>
+        <textarea v-model="customKey" class="mono" rows="6"
+                  placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+      </div>
+      <div class="field">
+        <label>Цепочка intermediate (необязательно)</label>
+        <textarea v-model="customChain" class="mono" rows="4"
+                  placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+      </div>
+      <template #footer>
+        <button class="btn primary" :disabled="customBusy || !customCert.trim() || !customKey.trim()"
+                @click="customUpload()">
+          <UiIcon name="check" :size="15" /> {{ customBusy ? 'Проверяю…' : 'Загрузить и применить' }}</button>
+        <button class="btn" @click="customOpen = false">Отмена</button>
       </template>
     </AppModal>
   </div>
