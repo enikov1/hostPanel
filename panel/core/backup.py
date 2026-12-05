@@ -210,7 +210,7 @@ def restore(bid, target_domains=None):
                 fn = str(item.get("file") or "")
                 db = str(item.get("db") or "")
                 if not fn.startswith("db-") or not fn.endswith(".sql") or \
-                        not db:
+                        os.path.basename(fn) != fn or not db:
                     continue
                 path_sql = os.path.join(pg_dir, fn)
                 if not os.path.isfile(path_sql):
