@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """API: сайты — создание (включая поддомены), отключение, обслуживание,
 фильтры безопасности, статистика, логи, нагрузка, конфиги."""
+import copy
 import io
 import os
 import secrets
@@ -325,6 +326,145 @@ def job_status(handler, qs, jid):
     if not j:
         return err("задача не найдена или уже завершена", 404)
     return ok(job=j)
+
+
+@post("/api/sites/copy")
+def copy_site(handler, body):
+    """Клонирует сайт: настройки, файлы и (по желанию) базу.
+
+    SSL/алиасы/Node-привязка не копируются: новый домен получает чистый
+    сертификат, свои server_name и свой порт Node.js. Исходный сайт не
+    изменяется.
+    """
+    import re as _re
+    from ..context import STATE_LOCK
+    from ..core import db as db_mod
+
+    src, e = site_or_404(body)
+    if e:
+        return e
+    domain = str(body.get("domain") or "").strip().lower()
+    if not utils.valid_domain(domain):
+        return err("некорректное имя нового домена")
+    if domain == src["domain"] or any(
+            s["domain"] == domain for s in CTX.store.data["sites"]):
+        return err("такой сайт уже есть")
+    copy_files = bool(body.get("copy_files", True))
+    copy_db = bool(body.get("copy_db", True))
+    new = copy.deepcopy(src)
+    new.update({
+        "id": _new_site_id(), "domain": domain, "parent": 0,
+        "enabled": True, "maintenance": False,
+        "created": utils.now_str(), "db_id": 0,
+        "ssl": {"kind": "none", "domains": [], "expires": ""},
+        "aliases": [], "cdn": "", "cdn_checked": False,
+    })
+    if new.get("node"):
+        new["node"]["enabled"] = False
+    if CTX.demo:
+        new["docroot"] = "demo_www/%s/public_html" % domain
+    else:
+        new["docroot"] = os.path.join(CTX.www_root, domain, "public_html")
+    warnings = []
+    created_files = False
+    try:
+        templates.provision_site_files(new)
+        created_files = True
+        if copy_files:
+            src_root = site_docroot_abs(src)
+            dst_root = site_docroot_abs(new)
+            if os.path.isdir(src_root):
+                shutil.copytree(src_root, dst_root, dirs_exist_ok=True,
+                                symlinks=False, ignore_dangling_symlinks=True)
+                if not CTX.demo:
+                    from ..context import run as _run
+                    _run(["chown", "-R", "www-data:www-data", dst_root],
+                         as_root=True, timeout=300)
+        okc, errc = templates.write_site_configs(new)
+        if not okc:
+            raise RuntimeError("конфиги не применены: %s" % errc)
+        db_info = None
+        if copy_db and src.get("db_id"):
+            src_db = next((d for d in CTX.store.data.get("dbs", [])
+                           if d["id"] == src["db_id"]), None)
+            if src_db:
+                engine = src_db.get("engine", "mysql")
+                base = _re.sub(r"[^a-z0-9]", "_",
+                               domain.split(".")[0])[:20] + "_db"
+                name, user = base, base[:16]
+                n = 1
+                used = {d.get("name") for d in CTX.store.data.get("dbs", [])}
+                while name in used:
+                    n += 1
+                    name = base[:18] + str(n)
+                    user = name[:16]
+                dok, sql = db_mod.dump(src_db["name"], engine)
+                if not dok or not sql:
+                    warnings.append("База не скопирована: %s"
+                                    % (sql or "пустой дамп")[:200])
+                else:
+                    password = utils.gen_password()
+                    okc, errc = db_mod.create(name, user, password, engine)
+                    if not okc:
+                        warnings.append("База не создана: %s" % errc[:200])
+                    else:
+                        if not CTX.demo:
+                            from ..context import run as _run
+                            if engine == "mysql":
+                                code, _o, errs = _run(
+                                    ["mysql", "-D", name],
+                                    input_text=sql, as_root=True,
+                                    timeout=1800)
+                            else:
+                                code, _o, errs = _run(
+                                    ["su", "-", "postgres", "-c",
+                                     "psql -d %s" % name],
+                                    input_text=sql, timeout=1800)
+                            if code != 0:
+                                warnings.append("Данные базы не импортированы:"
+                                                " %s" % (errs or "")[:150])
+                        with STATE_LOCK:
+                            if CTX.demo:
+                                rec = next(
+                                    (d for d in CTX.store.data["dbs"]
+                                     if d.get("name") == name), None)
+                                if rec is not None:
+                                    new["db_id"] = rec.get("id") or 0
+                            else:
+                                rec = {"id": len(CTX.store.data["dbs"]) + 1,
+                                       "name": name, "user": user,
+                                       "size_bytes": 0, "tables": 0,
+                                       "engine": engine}
+                                CTX.store.data["dbs"].append(rec)
+                                new["db_id"] = rec["id"]
+                        db_info = {"name": name, "user": user,
+                                   "password": password, "engine": engine}
+    except Exception as exc:  # noqa: BLE001
+        # откат: убираем конфиги и созданные файлы нового сайта
+        try:
+            templates.remove_site_configs(new, domain)
+        except Exception:  # noqa: BLE001
+            pass
+        if created_files:
+            try:
+                shutil.rmtree(site_docroot_abs(new), ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+        return err("копирование не удалось: %s" % str(exc)[:300], 500)
+    with STATE_LOCK:
+        if any(s["domain"] == domain for s in CTX.store.data["sites"]):
+            return err("такой сайт уже есть")
+        CTX.store.data["sites"].append(new)
+        CTX.store.notify("Сайт %s скопирован в %s"
+                         % (src["domain"], domain))
+        CTX.store.log_action("Копирование сайта %s → %s"
+                             % (src["domain"], domain))
+        CTX.store.save()
+    extra = {"site_id": new["id"], "domain": domain, "db": db_info}
+    if warnings:
+        extra["warnings"] = warnings
+    return ok(message="сайт %s создан копией %s"
+               % (domain, src["domain"]), **extra)
 
 
 # -- импорт сайта архивом (переезд с другого хостинга) ------------------------

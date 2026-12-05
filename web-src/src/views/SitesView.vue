@@ -149,6 +149,47 @@ function toggleSite(id: number): void {
 /* Резервная копия одного сайта (site_ids поддержан бэкендом) */
 const backingUp = ref<number | null>(null);
 
+/* ---------- копирование сайта ---------- */
+const copyOpen = ref(false);
+const copySrc = ref<Site | null>(null);
+const copyDomain = ref('');
+const copyFiles = ref(true);
+const copyDb = ref(true);
+const copyBusy = ref(false);
+const copyErr = ref('');
+
+function openCopy(s: Site): void {
+  copySrc.value = s;
+  copyDomain.value = '';
+  copyFiles.value = true;
+  copyDb.value = !!s.db_id;
+  copyErr.value = '';
+  copyOpen.value = true;
+}
+
+async function copySite(): Promise<void> {
+  if (!copySrc.value || copyBusy.value) return;
+  copyBusy.value = true;
+  copyErr.value = '';
+  try {
+    const r = await api('/api/sites/copy', { method: 'POST', body: {
+      id: copySrc.value.id,
+      domain: copyDomain.value.trim().toLowerCase(),
+      copy_files: copyFiles.value,
+      copy_db: copyDb.value,
+    } });
+    copyOpen.value = false;
+    toast(r.message);
+    if (r.warnings && r.warnings.length) {
+      toast('Копия создана с замечаниями: ' + r.warnings.join('; '), 'warn');
+    }
+    await load();
+  } catch (e: any) {
+    copyErr.value = (e && e.message) || String(e);
+  }
+  copyBusy.value = false;
+}
+
 async function backupSite(id: number, domain: string): Promise<void> {
   if (backingUp.value !== null) return;
   backingUp.value = id;
@@ -394,6 +435,9 @@ onBeforeUnmount(() => { unmounted = true; });
                     <div class="actions-cell">
                       <router-link class="btn sm icon" :to="'/sites/' + s.id" title="Настройки сайта">
                         <UiIcon name="gear" :size="14" /></router-link>
+                      <button class="btn sm icon" title="Копировать сайт"
+                              @click="openCopy(s)">
+                        <UiIcon name="copy" :size="14" /></button>
                       <button v-if="s.php" class="btn sm icon"
                               :title="pmaInstalled(s.domain) ? 'phpMyAdmin установлен — открыть' : 'Установить phpMyAdmin в папку /pma'"
                               @click="pmaSiteDlg(s.domain)">
@@ -466,6 +510,29 @@ onBeforeUnmount(() => { unmounted = true; });
         по https:// и браузер показывает замочек. «Настройки» — версия PHP, SSL, безопасность и файлы сайта.</div>
       <div v-if="me.demo" class="notice info" style="margin-top:10px">Демо-режим: конфиги веб-сервера не изменяются, все данные фиктивные.</div>
     </template>
+
+    <!-- копирование сайта -->
+    <AppModal :open="copyOpen" title="Копировать сайт" @close="copyOpen = false">
+      <div v-if="copyErr" class="notice err">{{ copyErr }}</div>
+      <div v-if="copySrc" class="notice info">
+        Копия сайта <b class="mono">{{ copySrc.domain }}</b>: настройки,
+        файлы и (по желанию) база. SSL, алиасы и включённый Node.js не
+        копируются — новый домен получит чистый сертификат и свой порт.
+      </div>
+      <div class="field">
+        <label>Новый домен</label>
+        <input v-model="copyDomain" type="text" class="mono"
+               placeholder="например, new-site.ru">
+      </div>
+      <UiCheckbox v-model="copyFiles">Скопировать файлы сайта</UiCheckbox>
+      <UiCheckbox v-model="copyDb">Скопировать базу данных (если есть)</UiCheckbox>
+      <template #footer>
+        <button class="btn primary" :disabled="copyBusy || !copyDomain.trim()"
+                @click="copySite()">
+          <UiIcon name="copy" :size="15" /> {{ copyBusy ? 'Копирую…' : 'Создать копию' }}</button>
+        <button class="btn" @click="copyOpen = false">Отмена</button>
+      </template>
+    </AppModal>
 
     <!-- мастер создания сайта -->
     <WizardCreate :open="wizardOpen" @close="wizardOpen = false" @created="load()" />
