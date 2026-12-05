@@ -72,7 +72,7 @@ b,strong{font-weight:600}
   transition:transform .25s ease}
 #main{flex:1;margin-left:232px;display:flex;flex-direction:column;min-width:0;
   min-height:100vh}
-#content{padding:22px 26px 40px;max-width:1460px;width:100%;margin:0 auto;flex:1}
+#content{padding:22px 26px 40px;width:100%;margin:0 auto;flex:1;min-width:0}
 .page{animation:fadeUp .25s ease}
 @keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -197,6 +197,13 @@ select{appearance:none;background-image:url("data:image/svg+xml;charset=utf-8,%3
 /* ============ таблицы ============ */
 .twrap{overflow-x:auto;margin:0 -6px}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
+/* компактные таблицы: текст не переносится, длинные значения — с
+   многоточием и полным текстом в title */
+.tbl-fit th,.tbl-fit td{white-space:nowrap;vertical-align:middle}
+.tbl-fit td.cell-clip{max-width:190px;overflow:hidden;text-overflow:ellipsis}
+.tbl-fit .actions-cell{flex-wrap:nowrap}
+.tbl-fit .actions-cell .btn{padding:5px 8px}
+.tbl-fit .actions-cell .btn.icon{padding:5px 7px}
 th{text-align:left;font:600 11px/1.4 var(--font);text-transform:uppercase;
   letter-spacing:.06em;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--border)}
 td{padding:10px;border-bottom:1px solid var(--border-2);vertical-align:middle}
@@ -207,6 +214,7 @@ tbody tr:hover{background:var(--hover)}
 .actions-cell{display:flex;gap:6px;justify-content:flex-end}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
 .toolbar .spacer{flex:1}
+.spacer{flex:1}
 
 /* хлебные крошки (файловый менеджер) */
 .bread{display:flex;gap:4px;align-items:center;flex-wrap:wrap;font-size:13px}
@@ -422,6 +430,9 @@ body.nav-open #nav-back{opacity:1;pointer-events:auto}
   td::before{content:attr(data-l);font:600 10.5px/1.4 var(--font);
     text-transform:uppercase;letter-spacing:.04em;color:var(--faint);
     text-align:left;flex:1;min-width:0}
+  /* на телефоне карточки таблиц снова переносят текст */
+  .tbl-fit th,.tbl-fit td{white-space:normal}
+  .tbl-fit td.cell-clip{max-width:none;overflow:visible;text-overflow:clip}
   td:last-child{border-bottom:0}
   td[data-l=""]{justify-content:flex-end}
   td[data-l=""]::before{display:none}

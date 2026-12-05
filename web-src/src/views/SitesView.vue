@@ -19,7 +19,7 @@ import DiskCard from './site/DiskCard.vue';
 import WizardCreate from './site/WizardCreate.vue';
 import WizardSubdomain from './site/WizardSubdomain.vue';
 import WizardImport from './site/WizardImport.vue';
-import { wsLabel, sslActive, sslDays, type Site } from './site/siteShared';
+import { sslActive, sslDays, type Site } from './site/siteShared';
 
 const route = useRoute();
 const router = useRouter();
@@ -86,6 +86,18 @@ function wsBrand(ws: string): string {
   if (ws === 'nginx+node') return 'node';
   if (ws === 'nginx+apache') return 'apache';
   return ws || 'static';
+}
+
+/** Короткая подпись веб-сервера: длинные названия растягивали таблицу. */
+function wsShort(ws: string): string {
+  switch (ws) {
+    case 'nginx': return 'nginx + PHP';
+    case 'nginx+apache': return 'nginx + Apache';
+    case 'apache': return 'Apache';
+    case 'nginx+node': return 'nginx + Node';
+    case 'static': return 'Статика';
+    default: return ws || '—';
+  }
 }
 
 function phpNodeText(s: Site): string {
@@ -341,7 +353,7 @@ onBeforeUnmount(() => { unmounted = true; });
 
       <div class="card" style="padding:6px 10px">
         <div class="twrap">
-          <table>
+          <table class="tbl-fit sites-table">
             <thead>
               <tr><th>Домен</th><th>Веб-сервер</th><th>PHP / Node</th><th>SSL</th>
                   <th>Фильтры</th><th>Место</th><th>Статус</th><th></th></tr>
@@ -362,7 +374,7 @@ onBeforeUnmount(() => { unmounted = true; });
                       {{ dnsInfo[s.id].state === 'loading' ? 'DNS…' : dnsInfo[s.id].state === 'ok' ? 'DNS ок' : 'DNS не настроен' }}
                     </span>
                   </td>
-                  <td><BrandLogo :brand="wsBrand(s.webserver)" :size="14" fallback="globe" /> {{ wsLabel(s.webserver) }}</td>
+                  <td><BrandLogo :brand="wsBrand(s.webserver)" :size="14" fallback="globe" /> {{ wsShort(s.webserver) }}</td>
                   <td>
                     <span v-if="phpNodeText(s)">
                       <BrandLogo v-if="s.php" brand="php" :size="14" fallback="pkg" />
@@ -374,17 +386,18 @@ onBeforeUnmount(() => { unmounted = true; });
                     <span v-if="sslActive(s)" class="pill" :class="sslPillCls(s)">{{ sslPillText(s) }}</span>
                     <span v-else class="pill gray">нет</span>
                   </td>
-                  <td class="muted" style="font-size:12px">{{ s.security_status || 'нет' }}</td>
+                  <td class="muted cell-clip" style="font-size:12px"
+                      :title="s.security_status || 'фильтры не настроены'">{{ s.security_status || 'нет' }}</td>
                   <td>{{ fmtSize(s.disk) }}</td>
                   <td><span class="pill" :class="s.enabled ? 'ok' : 'gray'"><span class="dot"></span>{{ s.enabled ? 'работает' : 'отключён' }}</span></td>
                   <td>
                     <div class="actions-cell">
-                      <router-link class="btn sm" :to="'/sites/' + s.id" title="Настройки сайта">
-                        <UiIcon name="gear" :size="14" /> Настройки</router-link>
-                      <button v-if="s.php" class="btn sm"
-                              :title="pmaInstalled(s.domain) ? 'phpMyAdmin установлен — открыть в новом окне' : 'Установить phpMyAdmin в папку /pma этого сайта'"
+                      <router-link class="btn sm icon" :to="'/sites/' + s.id" title="Настройки сайта">
+                        <UiIcon name="gear" :size="14" /></router-link>
+                      <button v-if="s.php" class="btn sm icon"
+                              :title="pmaInstalled(s.domain) ? 'phpMyAdmin установлен — открыть' : 'Установить phpMyAdmin в папку /pma'"
                               @click="pmaSiteDlg(s.domain)">
-                        <UiIcon :name="pmaInstalled(s.domain) ? 'ext' : 'down'" :size="14" /> phpMyAdmin</button>
+                        <UiIcon :name="pmaInstalled(s.domain) ? 'ext' : 'down'" :size="14" /></button>
                       <button class="btn sm icon" :class="{ warn: backingUp === s.id }"
                               :disabled="backingUp !== null"
                               :title="'Сделать резервную копию сайта ' + s.domain"
@@ -408,7 +421,7 @@ onBeforeUnmount(() => { unmounted = true; });
                     <span v-if="!ch.enabled" class="pill warn">отключён</span>
                     <span v-if="ch.maintenance" class="pill warn">обслуж.</span>
                   </td>
-                  <td class="muted"><BrandLogo :brand="wsBrand(ch.webserver)" :size="14" fallback="globe" /> {{ wsLabel(ch.webserver) }}</td>
+                  <td class="muted"><BrandLogo :brand="wsBrand(ch.webserver)" :size="14" fallback="globe" /> {{ wsShort(ch.webserver) }}</td>
                   <td class="muted">
                     <template v-if="ch.php"><BrandLogo brand="php" :size="14" fallback="pkg" /> PHP {{ ch.php }}</template>
                     <template v-else>—</template>
@@ -417,12 +430,13 @@ onBeforeUnmount(() => { unmounted = true; });
                     <span v-if="sslActive(ch)" class="pill ok">SSL</span>
                     <span v-else class="pill gray">нет</span>
                   </td>
-                  <td class="muted" style="font-size:12px">{{ ch.security_status || 'нет' }}</td>
+                  <td class="muted cell-clip" style="font-size:12px"
+                      :title="ch.security_status || 'фильтры не настроены'">{{ ch.security_status || 'нет' }}</td>
                   <td class="muted">{{ fmtSize(ch.disk) }}</td>
                   <td><span class="pill" :class="ch.enabled ? 'ok' : 'gray'">{{ ch.enabled ? 'работает' : 'отключён' }}</span></td>
                   <td>
                     <div class="actions-cell">
-                      <router-link class="btn sm" :to="'/sites/' + ch.id" title="Настройки сайта">
+                      <router-link class="btn sm icon" :to="'/sites/' + ch.id" title="Настройки сайта">
                         <UiIcon name="gear" :size="14" /></router-link>
                       <button class="btn sm icon" :class="{ warn: backingUp === ch.id }"
                               :disabled="backingUp !== null"
@@ -433,10 +447,10 @@ onBeforeUnmount(() => { unmounted = true; });
                               :title="ch.enabled ? 'Остановить сайт' : 'Запустить сайт'"
                               @click="toggleSite(ch.id)">
                         <UiIcon :name="ch.enabled ? 'pause' : 'play'" :size="14" /></button>
-                      <button v-if="ch.php" class="btn sm"
-                              :title="pmaInstalled(ch.domain) ? 'phpMyAdmin установлен — открыть в новом окне' : 'Установить phpMyAdmin в папку /pma этого сайта'"
+                      <button v-if="ch.php" class="btn sm icon"
+                              :title="pmaInstalled(ch.domain) ? 'phpMyAdmin установлен — открыть' : 'Установить phpMyAdmin в папку /pma'"
                               @click="pmaSiteDlg(ch.domain)">
-                        <UiIcon :name="pmaInstalled(ch.domain) ? 'ext' : 'down'" :size="14" /> phpMyAdmin</button>
+                        <UiIcon :name="pmaInstalled(ch.domain) ? 'ext' : 'down'" :size="14" /></button>
                       <button class="btn sm icon danger" title="Удалить" @click="delSite(ch.id, ch.domain)">
                         <UiIcon name="trash" :size="14" /></button>
                     </div>
