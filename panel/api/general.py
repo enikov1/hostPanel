@@ -497,6 +497,8 @@ def search(handler, qs):
          "сайты домен создать поддомен"),
         ("IP-адреса и привязка сайтов", "/ips",
          "ip адрес nat пул привязка listen интерфейс"),
+        ("DNS-зоны и записи", "/dns",
+         "dns зона запись a mx txt cname spf dkim bind"),
     )
     for title, path, keys in actions:
         if q in title.lower() or q in keys:
@@ -514,6 +516,7 @@ def search(handler, qs):
             ("packages", "Пакеты и обновления", "apt обновления модули"),
             ("firewall", "Брандмауэр", "порты ufw файрвол"),
             ("ips", "IP-адреса", "ip адрес nat пул привязка"),
+            ("dns", "DNS", "dns зона запись домен bind mx txt"),
             ("settings", "Настройки", "пароль тема уведомления 2fa"),
             ("term", "Командная строка", "терминал shell")):
         if q in title.lower() or q in desc:

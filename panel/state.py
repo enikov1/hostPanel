@@ -159,6 +159,7 @@ class Store:
             },
             "sites": [],
             "ips": [],
+            "dns": {"zones": []},
             "dbs": [],
             "backups": [],
             "cron": [],
@@ -211,6 +212,10 @@ class Store:
         self.data.setdefault("packages", self._seed_base()["packages"])
         self.data.setdefault("mail", {"domains": [], "mailboxes": []})
         self.data.setdefault("ips", [])
+        self.data.setdefault("dns", {"zones": []})
+        if not isinstance(self.data.get("dns"), dict):
+            self.data["dns"] = {"zones": []}
+        self.data["dns"].setdefault("zones", [])
         self.data["settings"].setdefault("default_ip", "")
         self.data["settings"].setdefault("ssl_autorenew_enabled", True)
         self.data["settings"].setdefault("ssl_renew_cron", "30 3,15 * * *")

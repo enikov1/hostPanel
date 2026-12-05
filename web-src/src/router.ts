@@ -36,6 +36,8 @@ export const NAV: NavItem[] = [
     d: 'Задания по расписанию' },
   { path: '/ips', t: 'IP-адреса', ic: 'globe', g: 'Система',
     d: 'Адреса сервера, NAT и привязка сайтов' },
+  { path: '/dns', t: 'DNS', ic: 'network', g: 'Система',
+    d: 'DNS-зоны и записи сайтов и почты' },
   { path: '/software', t: 'Установка ПО', ic: 'pkg', g: 'Система',
     d: 'PHP, базы данных и другие программы' },
   { path: '/software/settings', t: 'Настройки ПО', ic: 'gear', g: 'Система',
@@ -87,6 +89,9 @@ const routes: RouteRecordRaw[] = [
   { path: '/ips', name: 'ips',
     component: () => import('./views/IpsView.vue'),
     meta: { t: 'IP-адреса', d: 'Адреса сервера, NAT и привязка сайтов' } },
+  { path: '/dns', name: 'dns',
+    component: () => import('./views/DnsView.vue'),
+    meta: { t: 'DNS', d: 'DNS-зоны и записи сайтов и почты' } },
   { path: '/software', name: 'software',
     component: () => import('./views/SoftwareView.vue'),
     meta: { t: 'Установка ПО', d: 'PHP, базы данных и другие программы' } },
@@ -143,6 +148,7 @@ const NAV_ALIAS: Record<string, string> = {
   software_settings: '/software/settings',
   ip: '/ips',
   ips: '/ips',
+  dns: '/dns',
 };
 
 /** Для поиска/редиректов: путь раздела по его прежнему id. */

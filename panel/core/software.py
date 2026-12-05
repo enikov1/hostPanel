@@ -151,6 +151,18 @@ CATALOG = [
      "apt": ["mailutils"],
      "provide_bins": ["mail"], "provide_units": []},
 
+    {"id": "bind9", "group": "DNS", "name": "BIND 9 (DNS-сервер)",
+     "desc": "Авторитетный DNS-сервер для зон из раздела «DNS». После "
+             "установки делегируйте домен на этот сервер у регистратора. "
+             "Если порт 53 занят systemd-resolved, служба не запустится — "
+             "панель покажет это в разделе DNS",
+     "apt": ["bind9", "bind9-utils", "dnsutils"],
+     "provide_bins": ["named"], "provide_units": ["bind9"],
+     "post_install": [["bash", "-c",
+                       "mkdir -p /etc/bind/zones && "
+                       "chown bind:bind /etc/bind/zones && "
+                       "systemctl enable --now bind9 || true"]]},
+
     {"id": "certbot", "group": "SSL и безопасность", "name": "Certbot",
      "desc": "Бесплатные сертификаты Let's Encrypt (нужен для SSL сайтов)",
      "apt": ["certbot", "python3-certbot-nginx", "python3-certbot-apache"],
