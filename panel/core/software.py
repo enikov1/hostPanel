@@ -178,6 +178,14 @@ CATALOG = [
      "apt": ["fail2ban"], "provide_bins": ["fail2ban-client"],
      "provide_units": ["fail2ban"],
      "post_install": [["systemctl", "enable", "--now", "fail2ban"]]},
+    {"id": "clamav", "group": "SSL и безопасность",
+     "name": "ClamAV (антивирус файлов)",
+     "desc": "Проверка файлов сайтов на вирусы/веб-шеллы из карточки "
+             "сайта, вкладка «Антивирус». База обновляется freshclam",
+     "apt": ["clamav", "clamav-freshclam"],
+     "provide_bins": ["clamscan"], "provide_units": ["clamav-freshclam"],
+     "post_install": [["systemctl", "enable", "--now",
+                       "clamav-freshclam"]]},
     {"id": "geoip2", "group": "SSL и безопасность",
      "name": "GeoIP2 для nginx (блокировка по странам)",
      "desc": "Модуль ngx_http_geoip2 и база стран GeoLite2 — включает "

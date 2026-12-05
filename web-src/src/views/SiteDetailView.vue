@@ -20,6 +20,7 @@ import TabConf from './site/TabConf.vue';
 import TabStats from './site/TabStats.vue';
 import TabLoad from './site/TabLoad.vue';
 import TabHealth from './site/TabHealth.vue';
+import TabAv from './site/TabAv.vue';
 import TabLogs from './site/TabLogs.vue';
 import {
   fillSiteState, buildSaveBody, siteState, sslActive, type Site,
@@ -51,6 +52,7 @@ const TABS: SiteTab[] = [
   { id: 'stats', t: 'Статистика', d: 'Посещения и трафик', ic: 'stat', g: 'Мониторинг' },
   { id: 'load', t: 'Нагрузка', d: 'CPU и память сайта', ic: 'activity', g: 'Мониторинг' },
   { id: 'health', t: 'Живучесть', d: 'Доступность и инциденты', ic: 'shield', g: 'Мониторинг' },
+  { id: 'av', t: 'Антивирус', d: 'Проверка файлов ClamAV', ic: 'shield', g: 'Мониторинг' },
   { id: 'logs', t: 'Логи', d: 'Журналы nginx и PHP', ic: 'file', g: 'Мониторинг' },
   { id: 'conf', t: 'Конфиги', d: 'nginx, Apache, FPM', ic: 'file', g: 'Экспертам', expert: true },
 ];
@@ -221,6 +223,7 @@ onBeforeUnmount(() => { if (flashTimer) clearTimeout(flashTimer); });
           <TabStats v-else-if="activeTab === 'stats'" />
           <TabLoad v-else-if="activeTab === 'load'" />
           <TabHealth v-else-if="activeTab === 'health'" />
+          <TabAv v-else-if="activeTab === 'av'" />
           <TabLogs v-else-if="activeTab === 'logs'" />
         </section>
       </div>
