@@ -734,6 +734,78 @@ def delete_alias(alias_id):
     return True, "алиас %s удалён" % row.get("alias")
 
 
+# ------------------------------------------------------------- очередь ---
+def queue_list():
+    """Очередь Postfix: письма, которые ещё не доставлены."""
+    if CTX.demo:
+        return {"available": False, "raw": "", "entries": [],
+                "demo": True}
+    if not have("postqueue"):
+        return {"available": False,
+                "raw": "postqueue не найден — установите Postfix",
+                "entries": []}
+    code, out, err = run(["postqueue", "-p"], timeout=30)
+    if code != 0:
+        return {"available": False, "raw": (err or out or "")[:2000],
+                "entries": []}
+    entries = []
+    lines = (out or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("-Queue ID-"):
+            i += 1
+            continue
+        parts = line.split()
+        # строка письма: id размер дата отправитель
+        if len(parts) >= 4 and re.match(r"^[A-Fa-f0-9]{5,20}$", parts[0]):
+            qid = parts[0]
+            size = parts[1]
+            sender = parts[-1]
+            recipients, reason = [], ""
+            j = i + 1
+            while j < len(lines) and lines[j].startswith(" "):
+                rline = lines[j].strip()
+                if rline.startswith("("):
+                    reason = rline.strip("()")
+                elif rline and not rline.startswith("("):
+                    recipients.append(rline)
+                j += 1
+            entries.append({"id": qid, "size": size, "sender": sender,
+                            "recipients": recipients, "reason": reason})
+            i = j
+            continue
+        i += 1
+    return {"available": True, "raw": (out or "")[:200_000],
+            "entries": entries[:500]}
+
+
+def queue_delete(ids):
+    """Удалить письма из очереди по id или всю очередь ('all')."""
+    if CTX.demo:
+        return True, "демо: очередь очищена"
+    if not have("postsuper"):
+        return False, "postsuper не найден"
+    if ids == "all":
+        code, out, err = run(["postsuper", "-d", "ALL"], as_root=True,
+                             timeout=120)
+        if code != 0:
+            return False, (err or out or "postsuper: ошибка")[:300]
+        return True, "очередь очищена"
+    if not isinstance(ids, list) or not ids:
+        return False, "не указаны письма"
+    removed = 0
+    for qid in ids[:500]:
+        qid = str(qid or "")
+        if not re.match(r"^[A-Fa-f0-9]{5,20}$", qid):
+            continue
+        code, _out, _err = run(["postsuper", "-d", qid], as_root=True,
+                               timeout=30)
+        if code == 0:
+            removed += 1
+    return True, "удалено писем: %d" % removed
+
+
 # ------------------------------------------------------------- тест доставки
 def test_delivery(email):
     """Отправляет тестовое письмо командой mail и ищет его в Maildir."""

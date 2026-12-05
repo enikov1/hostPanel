@@ -108,6 +108,22 @@ def mail_alias_delete(handler, body):
     return done(msg)
 
 
+@get("/api/mail/queue")
+def mail_queue(handler, qs):
+    return ok(**mail_core.queue_list())
+
+
+@post("/api/mail/queue/delete")
+def mail_queue_delete(handler, body):
+    ids = body.get("ids")
+    if body.get("all"):
+        ids = "all"
+    okc, msg = mail_core.queue_delete(ids)
+    if not okc:
+        return err(msg, 500)
+    return done(msg)
+
+
 # -------------------------------------------------- DNS-записи почты -------
 
 def _dig_txt(name):

@@ -223,6 +223,47 @@ async function mailDnsDlg(domain: string): Promise<void> {
   dnsLoading.value = false;
 }
 
+/* ---------- очередь писем ---------- */
+const queue = ref<any>({ available: false, entries: [], raw: '' });
+const queueLoading = ref(false);
+
+async function queueLoad(): Promise<void> {
+  queueLoading.value = true;
+  try { queue.value = await api('/api/mail/queue'); }
+  catch (e) { toastErr(e); }
+  queueLoading.value = false;
+}
+
+function queueDel(id: string): void {
+  confirmDlg('Удалить письмо из очереди?',
+    'Письмо ' + id + ' будет удалено без доставки.',
+    async () => {
+      try {
+        const r = await api('/api/mail/queue/delete', { method: 'POST',
+          body: { ids: [id] } });
+        toast(r.message);
+        await queueLoad();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+function queueDelAll(): void {
+  confirmDlg('Очистить очередь?',
+    'Все недоставленные письма будут удалены. Это необратимо.',
+    async () => {
+      try {
+        const r = await api('/api/mail/queue/delete', { method: 'POST',
+          body: { all: true } });
+        toast(r.message);
+        await queueLoad();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+async function queueShow(): Promise<void> {
+  await queueLoad();
+}
+
 async function mailDkimGen(): Promise<void> {
   try {
     const r = await api('/api/mail/dkim/generate', { method: 'POST', body: { domain: dnsDomain.value } });
@@ -430,6 +471,42 @@ onBeforeUnmount(() => { unmounted = true; });
             Алиас принимает письмо и пересылает его на один или несколько
             адресов (в том числе внешних). Catch-all <b class="mono">@домен</b>
             собирает письма на несуществующие адреса домена.
+          </div>
+        </div>
+
+        <!-- очередь писем -->
+        <div class="card" style="margin-top:12px;padding:6px 10px">
+          <div class="card-h" style="padding:10px 6px 0">
+            <span class="card-t">Очередь писем</span><span class="card-spacer"></span>
+            <button class="btn sm" :disabled="queueLoading" @click="queueShow()">
+              <UiIcon name="refresh" :size="13" /> {{ queueLoading ? 'Загружаю…' : 'Проверить' }}</button>
+            <button class="btn sm danger" v-if="queue.available && (queue.entries || []).length"
+                    @click="queueDelAll()">
+              <UiIcon name="trash" :size="13" /> Очистить</button>
+          </div>
+          <template v-if="queue.available">
+            <div class="twrap" v-if="(queue.entries || []).length">
+              <table>
+                <thead><tr><th>ID</th><th>Размер</th><th>От</th>
+                  <th>Кому</th><th>Причина</th><th></th></tr></thead>
+                <tbody>
+                  <tr v-for="q in queue.entries" :key="q.id">
+                    <td class="mono">{{ q.id }}</td>
+                    <td>{{ q.size }} B</td>
+                    <td class="mono cell-clip">{{ q.sender }}</td>
+                    <td class="mono cell-clip">{{ (q.recipients || []).join(', ') }}</td>
+                    <td class="muted cell-clip">{{ q.reason || '—' }}</td>
+                    <td><button class="btn sm icon danger" title="Удалить письмо"
+                                @click="queueDel(q.id)">
+                      <UiIcon name="trash" :size="13" /></button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="empty">Очередь пуста — все письма доставлены.</div>
+          </template>
+          <div v-else class="muted" style="font-size:12px;padding:8px 6px">
+            {{ queue.raw || 'Postfix не установлен.' }}
           </div>
         </div>
       </template>
