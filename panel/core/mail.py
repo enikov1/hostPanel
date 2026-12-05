@@ -25,6 +25,7 @@ DOVECOT_USERS = "/etc/dovecot/users"
 POSTFIX_DOMAINS = "/etc/postfix/vmailbox_domains"
 POSTFIX_VMAILBOX = "/etc/postfix/vmailbox"
 DOVECOT_CONF = "/etc/dovecot/conf.d/99-hostpanel.conf"
+POSTFIX_ALIASES = "/etc/postfix/vmail_aliases"
 
 _DOMAIN_RE = (r"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
               r"(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)+$")
@@ -51,6 +52,7 @@ def _state():
         "mail", {"domains": [], "mailboxes": []})
     data.setdefault("domains", [])
     data.setdefault("mailboxes", [])
+    data.setdefault("aliases", [])
     return data
 
 
@@ -84,7 +86,8 @@ def status():
 
 def list_all():
     data = _state()
-    return {"domains": data["domains"], "mailboxes": data["mailboxes"]}
+    return {"domains": data["domains"], "mailboxes": data["mailboxes"],
+            "aliases": data.get("aliases", [])}
 
 
 # ------------------------------------------------------------ инфраструктура
@@ -217,6 +220,15 @@ def _ensure_infra():
 
     if have("postconf"):
         uid = _vmail_uid()
+        # сохраняем существующие карты алиасов администратора и добавляем
+        # свою (повторный вызов не дублирует путь)
+        alias_map = "hash:%s" % POSTFIX_ALIASES
+        _c, _cur, _e = run(["postconf", "-h", "virtual_alias_maps"],
+                           timeout=10)
+        cur_alias = (_cur or "").strip()
+        if alias_map not in cur_alias:
+            cur_alias = (cur_alias + " " + alias_map).strip() \
+                if cur_alias else alias_map
         run(["postconf", "-e",
              "virtual_mailbox_domains = hash:%s" % POSTFIX_DOMAINS,
              "virtual_mailbox_base = %s" % VMAIL_HOME,
@@ -230,14 +242,17 @@ def _ensure_infra():
              "smtpd_sasl_auth_enable = yes",
              "smtpd_tls_auth_only = no",
              "smtpd_recipient_restrictions = permit_sasl_authenticated, "
-             "permit_mynetworks, reject_unauth_destination"],
+             "permit_mynetworks, reject_unauth_destination",
+             "virtual_alias_maps = %s" % cur_alias],
             as_root=True, timeout=60)
-        for path in (POSTFIX_DOMAINS, POSTFIX_VMAILBOX):
+        for path in (POSTFIX_DOMAINS, POSTFIX_VMAILBOX, POSTFIX_ALIASES):
             if not os.path.exists(path):
                 _write(path, "")
         _master_cf_submission()
         run(["postmap", POSTFIX_DOMAINS], as_root=True, timeout=60)
         run(["postmap", POSTFIX_VMAILBOX], as_root=True, timeout=60)
+        run(["postmap", POSTFIX_ALIASES], as_root=True, timeout=60)
+        _write_aliases()
         run(["systemctl", "enable", "--now", "postfix"],
             as_root=True, timeout=60)
 
@@ -474,6 +489,107 @@ def remove_mailbox(email):
     CTX.store.save()
     CTX.store.log_action("Удалён почтовый ящик %s" % email)
     return True, "ящик %s и его письма удалены" % email
+
+
+# ------------------------------------------------------------------ алиасы --
+def _write_aliases():
+    data = _state()
+    lines = []
+    for a in data.get("aliases", []):
+        alias = a.get("alias") or ""
+        targets = [t for t in (a.get("targets") or []) if t]
+        if not alias or not targets:
+            continue
+        lines.append("%s %s" % (alias, ", ".join(targets)))
+    _write(POSTFIX_ALIASES, "\n".join(lines) + ("\n" if lines else ""))
+    if have("postconf"):
+        run(["postmap", POSTFIX_ALIASES], as_root=True, timeout=60)
+
+
+def _apply_aliases():
+    if not have("postconf"):
+        return False, "Postfix не установлен"
+    _ensure_infra()
+    _write_aliases()
+    okc, err = _reload_services()
+    if not okc:
+        return False, err
+    return True, ""
+
+
+def _valid_alias(alias, domains):
+    alias = (alias or "").strip().lower()
+    if alias.startswith("@"):
+        domain = alias[1:]
+        return alias if domain in domains else ""
+    if not _email_safe(alias):
+        return ""
+    return alias if alias.partition("@")[2] in domains else ""
+
+
+def save_alias(alias, targets, alias_id=""):
+    """Создаёт/изменяет алиас или catch-all. (ok, message)."""
+    data = _state()
+    domains = {d["domain"] for d in data["domains"]}
+    alias = _valid_alias(alias, domains)
+    if not alias:
+        return False, ("адрес алиаса должен быть вида info@домен или "
+                       "@домен (catch-all); домен должен быть добавлен "
+                       "в «Почте»")
+    if isinstance(targets, str):
+        targets = re.split(r"[,;\s]+", targets)
+    if not isinstance(targets, list):
+        return False, "некорректный список получателей"
+    clean = []
+    for t in targets[:10]:
+        t = str(t or "").strip().lower()
+        if not t:
+            continue
+        if not _email_safe(t):
+            return False, "некорректный адрес получателя: %s" % t[:80]
+        if t not in clean:
+            clean.append(t)
+    if not clean:
+        return False, "укажите хотя бы одного получателя"
+    if CTX.demo:
+        return True, "демо: алиас сохранён"
+    row = None
+    if alias_id:
+        row = next((a for a in data["aliases"]
+                    if a.get("id") == alias_id), None)
+    if row is None:
+        row = next((a for a in data["aliases"]
+                    if a.get("alias") == alias), None)
+    if row is None:
+        row = {"id": utils.now_str().replace(" ", "").replace(":", "")[-12:],
+               "alias": alias, "created": utils.now_str()}
+        data["aliases"].append(row)
+    row["targets"] = clean
+    row["alias"] = alias
+    okc, err = _apply_aliases()
+    if not okc:
+        return False, "не применено: %s" % err
+    CTX.store.save()
+    CTX.store.log_action("Почта: сохранён алиас %s" % alias)
+    return True, "алиас %s сохранён" % alias
+
+
+def delete_alias(alias_id):
+    data = _state()
+    row = next((a for a in data["aliases"] if a.get("id") == alias_id),
+               None)
+    if not row:
+        return False, "алиас не найден"
+    data["aliases"].remove(row)
+    if CTX.demo:
+        return True, "демо: алиас удалён"
+    okc, err = _apply_aliases()
+    if not okc:
+        data["aliases"].append(row)
+        return False, "не применено: %s" % err
+    CTX.store.save()
+    CTX.store.log_action("Почта: удалён алиас %s" % row.get("alias"))
+    return True, "алиас %s удалён" % row.get("alias")
 
 
 # ------------------------------------------------------------- тест доставки

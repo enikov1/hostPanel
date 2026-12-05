@@ -76,6 +76,24 @@ def seed_demo(data, home):
     for s in sites:
         s.setdefault("ip", "10.130.0.13")
     data["sites"] = sites
+    data["mail"] = {
+        "domains": [{"domain": "example.ru",
+                     "created": "2025-11-14 10:25:00"}],
+        "mailboxes": [
+            {"email": "info@example.ru", "domain": "example.ru",
+             "created": "2025-11-14 10:26:00"},
+            {"email": "admin@example.ru", "domain": "example.ru",
+             "created": "2025-11-14 10:27:00"},
+        ],
+        "aliases": [
+            {"id": "demoalias01", "alias": "sales@example.ru",
+             "targets": ["info@example.ru", "admin@example.ru"],
+             "created": "2025-11-14 10:30:00"},
+            {"id": "demoalias02", "alias": "@example.ru",
+             "targets": ["info@example.ru"],
+             "created": "2025-11-14 10:31:00"},
+        ],
+    }
     data["dbs"] = [
         {"id": 1, "name": "wp_example", "user": "wp_example",
          "size_bytes": 412_600_000, "tables": 68},

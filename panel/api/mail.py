@@ -14,7 +14,8 @@ def mail_status(handler, qs):
     st = mail_core.status()
     data = mail_core.list_all()
     return ok(status=st, domains=data["domains"],
-              mailboxes=data["mailboxes"])
+              mailboxes=data["mailboxes"],
+              aliases=data.get("aliases", []))
 
 
 @post("/api/mail/domains/add")
@@ -68,6 +69,24 @@ def mail_box_test(handler, body):
     okc, msg = mail_core.test_delivery(str(body.get("email") or ""))
     if not okc:
         return err(msg, 500)
+    return done(msg)
+
+
+@post("/api/mail/aliases/save")
+def mail_alias_save(handler, body):
+    okc, msg = mail_core.save_alias(
+        str(body.get("alias") or ""), body.get("targets") or [],
+        str(body.get("id") or ""))
+    if not okc:
+        return err(msg, 400)
+    return done(msg)
+
+
+@post("/api/mail/aliases/delete")
+def mail_alias_delete(handler, body):
+    okc, msg = mail_core.delete_alias(str(body.get("id") or ""))
+    if not okc:
+        return err(msg, 400)
     return done(msg)
 
 

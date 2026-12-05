@@ -17,6 +17,7 @@ const data = ref<any | null>(null);
 const st = computed<any>(() => (data.value || {}).status || {});
 const domains = computed<any[]>(() => (data.value || {}).domains || []);
 const mailboxes = computed<any[]>(() => (data.value || {}).mailboxes || []);
+const aliases = computed<any[]>(() => (data.value || {}).aliases || []);
 const hostname = location.hostname;
 
 const loadErr = ref('');
@@ -195,6 +196,54 @@ async function mailDkimGen(): Promise<void> {
   } catch (e) { toastErr(e); }
 }
 
+/* ---------- алиасы и переадресация ---------- */
+const aliasDlg = ref(false);
+const aliasId = ref('');
+const aliasAddr = ref('');
+const aliasTargets = ref('');
+const aliasErr = ref('');
+const aliasSaving = ref(false);
+
+function aliasOpen(row?: any): void {
+  aliasId.value = row ? row.id : '';
+  aliasAddr.value = row ? row.alias : '';
+  aliasTargets.value = row ? (row.targets || []).join(', ') : '';
+  aliasErr.value = '';
+  aliasDlg.value = true;
+}
+
+async function aliasSave(): Promise<void> {
+  if (aliasSaving.value) return;
+  aliasSaving.value = true;
+  aliasErr.value = '';
+  try {
+    const r = await api('/api/mail/aliases/save', { method: 'POST', body: {
+      id: aliasId.value || undefined,
+      alias: aliasAddr.value.trim(),
+      targets: aliasTargets.value,
+    } });
+    toast(r.message);
+    aliasDlg.value = false;
+    await load();
+  } catch (e: any) {
+    aliasErr.value = (e && e.message) || String(e);
+  }
+  aliasSaving.value = false;
+}
+
+function aliasDel(row: any): void {
+  confirmDlg('Удалить алиас?',
+    'Письма на ' + row.alias + ' перестанут пересылаться. Ящики и письма не удаляются.',
+    async () => {
+      try {
+        const r = await api('/api/mail/aliases/delete', { method: 'POST',
+          body: { id: row.id } });
+        toast(r.message);
+        await load();
+      } catch (e) { toastErr(e); }
+    });
+}
+
 onMounted(load);
 onBeforeUnmount(() => { unmounted = true; });
 </script>
@@ -303,6 +352,49 @@ onBeforeUnmount(() => { unmounted = true; });
             Настройки почтового клиента: сервер входящей почты IMAP — {{ hostname }},
             порт 143 (SSL 993); SMTP — порт 587; логин и пароль — как у ящика.</div>
         </div>
+
+        <!-- алиасы и переадресация -->
+        <div class="card" style="margin-top:12px;padding:6px 10px">
+          <div class="card-h" style="padding:10px 6px 0">
+            <span class="card-t">Алиасы и переадресация</span><span class="card-spacer"></span>
+            <button class="btn sm primary" @click="aliasOpen()">
+              <UiIcon name="plus" :size="14" /> Добавить алиас</button>
+          </div>
+          <div class="twrap">
+            <table>
+              <thead><tr><th>Адрес</th><th>Пересылать на</th><th>Создан</th><th></th></tr></thead>
+              <tbody>
+                <tr v-if="!aliases.length">
+                  <td colspan="4" class="muted">
+                    Алиасов нет. Пример: <b class="mono">info@домен</b> → ваш личный ящик,
+                    или <b class="mono">@домен</b> (catch-all) → один ящик для всех неизвестных адресов.
+                  </td>
+                </tr>
+                <tr v-for="a in aliases" :key="a.id">
+                  <td class="mono"><b>{{ a.alias }}</b></td>
+                  <td>
+                    <span v-for="t in a.targets" :key="t" class="chip mono"
+                          style="margin:2px 4px 2px 0">{{ t }}</span>
+                  </td>
+                  <td class="muted">{{ fmtDate(a.created) }}</td>
+                  <td>
+                    <div class="actions-cell">
+                      <button class="btn sm" @click="aliasOpen(a)">
+                        <UiIcon name="edit" :size="13" /> Изменить</button>
+                      <button class="btn sm icon danger" @click="aliasDel(a)">
+                        <UiIcon name="trash" :size="14" /></button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="muted" style="font-size:12px;padding:8px 6px">
+            Алиас принимает письмо и пересылает его на один или несколько
+            адресов (в том числе внешних). Catch-all <b class="mono">@домен</b>
+            собирает письма на несуществующие адреса домена.
+          </div>
+        </div>
       </template>
     </template>
 
@@ -400,6 +492,30 @@ onBeforeUnmount(() => { unmounted = true; });
       </template>
       <template #footer>
         <button class="btn primary" @click="dnsOpen = false">Готово</button>
+      </template>
+    </AppModal>
+
+    <!-- алиас -->
+    <AppModal :open="aliasDlg" :title="aliasId ? 'Изменить алиас' : 'Новый алиас'"
+              @close="aliasDlg = false">
+      <div v-if="aliasErr" class="notice err">{{ aliasErr }}</div>
+      <div class="field">
+        <label>Адрес алиаса</label>
+        <input v-model="aliasAddr" type="text" class="mono"
+               placeholder="info@example.ru или @example.ru (catch-all)">
+      </div>
+      <div class="field">
+        <label>Пересылать на (через запятую)</label>
+        <input v-model="aliasTargets" type="text" class="mono"
+               placeholder="admin@example.ru, me@gmail.com">
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          До 10 адресов. Можно указать внешние почтовые сервисы.
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn primary" :disabled="aliasSaving" @click="aliasSave()">
+          <UiIcon name="check" :size="15" /> {{ aliasSaving ? 'Сохраняем…' : 'Сохранить' }}</button>
+        <button class="btn" @click="aliasDlg = false">Отмена</button>
       </template>
     </AppModal>
   </div>

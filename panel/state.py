@@ -217,6 +217,7 @@ class Store:
         self.data.setdefault("health", {})
         self.data.setdefault("packages", self._seed_base()["packages"])
         self.data.setdefault("mail", {"domains": [], "mailboxes": []})
+        self.data["mail"].setdefault("aliases", [])
         self.data.setdefault("ips", [])
         self.data.setdefault("dns", {"zones": []})
         if not isinstance(self.data.get("dns"), dict):
