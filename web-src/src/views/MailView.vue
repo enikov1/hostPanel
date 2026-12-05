@@ -205,6 +205,38 @@ async function mailBoxQuotaSave(): Promise<void> {
   quotaBusy.value = false;
 }
 
+/* ---------- автоответчик ---------- */
+const respOpen = ref(false);
+const respEmail = ref('');
+const respEnabled = ref(false);
+const respSubject = ref('');
+const respText = ref('');
+const respBusy = ref(false);
+
+function autoresponderDlg(m: any): void {
+  respEmail.value = m.email;
+  const a = m.autoresponder || {};
+  respEnabled.value = !!a.enabled;
+  respSubject.value = a.subject || 'Автоответ';
+  respText.value = a.text || '';
+  respOpen.value = true;
+}
+
+async function autoresponderSave(): Promise<void> {
+  if (respBusy.value) return;
+  respBusy.value = true;
+  try {
+    const r = await api('/api/mail/boxes/autoresponder', { method: 'POST', body: {
+      email: respEmail.value, enabled: respEnabled.value,
+      subject: respSubject.value, text: respText.value,
+    } });
+    toast(r.message);
+    respOpen.value = false;
+    await load();
+  } catch (e) { toastErr(e); }
+  respBusy.value = false;
+}
+
 /* ---------- DNS-записи почты: SPF/DKIM/DMARC ---------- */
 const dnsOpen = ref(false);
 const dnsLoading = ref(false);
@@ -417,6 +449,8 @@ onBeforeUnmount(() => { unmounted = true; });
                     <div class="actions-cell">
                       <button class="btn sm" @click="mailBoxTest(m.email)">Тест доставки</button>
                       <button class="btn sm" @click="mailBoxQuotaDlg(m.email)">Квота</button>
+                      <button class="btn sm" @click="autoresponderDlg(m)">
+                        Автоответ<template v-if="m.autoresponder && m.autoresponder.enabled"> ✓</template></button>
                       <button class="btn sm" @click="mailBoxPwDlg(m.email)">Пароль</button>
                       <button class="btn sm icon danger" @click="mailBoxDel(m.email)">
                         <UiIcon name="trash" :size="14" /></button>
@@ -556,6 +590,35 @@ onBeforeUnmount(() => { unmounted = true; });
       </div>
       <template #footer>
         <button class="btn primary" @click="boxCreatedOpen = false; load()">Готово</button>
+      </template>
+    </AppModal>
+
+    <!-- автоответчик -->
+    <AppModal :open="respOpen" :title="'Автоответчик: ' + respEmail"
+              @close="respOpen = false">
+      <UiCheckbox v-model="respEnabled">
+        Включить автоответчик (отпуск / отсутствие)</UiCheckbox>
+      <div class="field">
+        <label>Тема письма</label>
+        <input v-model="respSubject" type="text" maxlength="200">
+      </div>
+      <div class="field">
+        <label>Текст автоответа</label>
+        <textarea v-model="respText" rows="6" maxlength="2000"
+                  placeholder="Спасибо за письмо! Я в отпуске и отвечу после возвращения."></textarea>
+        <div class="faint" style="font-size:11.5px;margin-top:4px">
+          Повторный ответ одному адресату — не чаще раза в 3 дня.
+          Требуется Dovecot 2.3 и пакет «Dovecot Sieve» из «Установки ПО».
+        </div>
+      </div>
+      <div class="notice info">
+        Панель включит LMTP/Sieve, проверит <b>doveconf -n</b> и
+        <b>postfix check</b>, при ошибке вернёт прежнюю доставку.
+      </div>
+      <template #footer>
+        <button class="btn primary" :disabled="respBusy" @click="autoresponderSave()">
+          <UiIcon name="check" :size="15" /> {{ respBusy ? 'Сохраняю…' : 'Сохранить' }}</button>
+        <button class="btn" @click="respOpen = false">Отмена</button>
       </template>
     </AppModal>
 

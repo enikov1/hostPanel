@@ -150,6 +150,12 @@ CATALOG = [
              "и тестов доставки из панели",
      "apt": ["mailutils"],
      "provide_bins": ["mail"], "provide_units": []},
+    {"id": "dovecot-sieve", "group": "Почта",
+     "name": "Dovecot Sieve (автоответчики)",
+     "desc": "Sieve/LMTP для автоответчиков почтовых ящиков (отпуск, "
+             "автоответ). Требуется Dovecot 2.3",
+     "apt": ["dovecot-sieve", "dovecot-managesieved"],
+     "provide_bins": ["sievec"], "provide_units": []},
 
     {"id": "bind9", "group": "DNS", "name": "BIND 9 (DNS-сервер)",
      "desc": "Авторитетный DNS-сервер для зон из раздела «DNS». После "

@@ -90,6 +90,16 @@ def mail_box_quota_save(handler, body):
     return done(msg)
 
 
+@post("/api/mail/boxes/autoresponder")
+def mail_box_autoresponder(handler, body):
+    okc, msg = mail_core.set_autoresponder(
+        str(body.get("email") or ""), bool(body.get("enabled")),
+        str(body.get("subject") or ""), str(body.get("text") or ""))
+    if not okc:
+        return err(msg, 400)
+    return done(msg)
+
+
 @post("/api/mail/aliases/save")
 def mail_alias_save(handler, body):
     okc, msg = mail_core.save_alias(

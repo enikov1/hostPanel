@@ -26,6 +26,7 @@ POSTFIX_DOMAINS = "/etc/postfix/vmailbox_domains"
 POSTFIX_VMAILBOX = "/etc/postfix/vmailbox"
 DOVECOT_CONF = "/etc/dovecot/conf.d/99-hostpanel.conf"
 DOVECOT_QUOTA_CONF = "/etc/dovecot/conf.d/99-hostpanel-quota.conf"
+DOVECOT_LMTP_CONF = "/etc/dovecot/conf.d/99-hostpanel-lmtp.conf"
 POSTFIX_ALIASES = "/etc/postfix/vmail_aliases"
 
 _DOMAIN_RE = (r"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
@@ -804,6 +805,175 @@ def queue_delete(ids):
         if code == 0:
             removed += 1
     return True, "удалено писем: %d" % removed
+
+
+# ---------------------------------------------------------- автоответчик ---
+def _sieve_escape(text):
+    return str(text or "").replace("\\", "\\\\").replace('"', '\\"') \
+        .replace("\r", " ").replace("\n", " ")
+
+
+def _sieve_path(email):
+    local, _, domain = email.partition("@")
+    return os.path.join(VMAIL_HOME, domain, local, ".dovecot.sieve")
+
+
+def _lmtp_conf_text():
+    return """# HostPanel: LMTP + Sieve для автоответчиков
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+protocol lmtp {
+  mail_plugins = $mail_plugins sieve
+}
+plugin {
+  sieve = ~/.dovecot.sieve
+  sieve_dir = ~/sieve
+}
+"""
+
+
+def _postconf_get(key):
+    if not have("postconf"):
+        return ""
+    code, out, _ = run(["postconf", "-h", key], timeout=10)
+    return (out or "").strip() if code == 0 else ""
+
+
+def _lmtp_on():
+    """Включает LMTP и проверяет конфиги. (ok, error)."""
+    if not have("sievec"):
+        return False, ("Sieve не установлен — установите «Dovecot Sieve» "
+                       "в разделе «Установка ПО»")
+    if _dovecot_version() >= (2, 4):
+        return False, ("автоответчики поддерживаются для Dovecot 2.3; "
+                       "на 2.4 конфигурация Sieve отличается")
+    if not have("postconf"):
+        return False, "Postfix не установлен"
+    mail = _state()
+    old = mail.get("lmtp_old_transport")
+    if old is None:
+        old = _postconf_get("virtual_transport") or "virtual"
+        mail["lmtp_old_transport"] = old
+    _write(DOVECOT_LMTP_CONF, _lmtp_conf_text())
+    run(["postconf", "-e",
+         "virtual_transport = lmtp:unix:private/dovecot-lmtp"],
+        as_root=True, timeout=30)
+    okc, err = _quota_conf_ok()  # doveconf -n
+    if not okc:
+        run(["postconf", "-e", "virtual_transport = %s" % old],
+            as_root=True, timeout=30)
+        try:
+            os.remove(DOVECOT_LMTP_CONF)
+        except OSError:
+            pass
+        return False, err
+    if have("postfix"):
+        code, out, errs = run(["postfix", "check"], as_root=True,
+                              timeout=30)
+        if code != 0:
+            run(["postconf", "-e", "virtual_transport = %s" % old],
+                as_root=True, timeout=30)
+            return False, (errs or out or "postfix check: ошибка")[:250]
+    okc, err = _reload_services(restart_dovecot=True)
+    if not okc:
+        run(["postconf", "-e", "virtual_transport = %s" % old],
+            as_root=True, timeout=30)
+        return False, err
+    return True, ""
+
+
+def _lmtp_off(force=False):
+    """Возвращает штатную доставку Postfix и убирает LMTP-конфиг."""
+    mail = _state()
+    if not force and any((m.get("autoresponder") or {}).get("enabled")
+                         for m in mail["mailboxes"]):
+        return True, ""
+    old = mail.get("lmtp_old_transport") or "virtual"
+    if have("postconf"):
+        run(["postconf", "-e", "virtual_transport = %s" % old],
+            as_root=True, timeout=30)
+        run(["postfix", "reload"], as_root=True, timeout=60)
+    try:
+        os.remove(DOVECOT_LMTP_CONF)
+    except OSError:
+        pass
+    mail.pop("lmtp_old_transport", None)
+    return True, ""
+
+
+def set_autoresponder(email, enabled, subject="", text=""):
+    """Включает/выключает автоответчик ящика (Dovecot Sieve)."""
+    email = (email or "").strip().lower()
+    if not _email_safe(email):
+        return False, "некорректный адрес ящика"
+    data = _state()
+    box = next((m for m in data["mailboxes"] if m["email"] == email), None)
+    if not box:
+        return False, "ящик не найден"
+    subject = str(subject or "")[:200]
+    text = str(text or "")[:2000]
+    if enabled and not text.strip():
+        return False, "укажите текст автоответа"
+    if CTX.demo:
+        box["autoresponder"] = {"enabled": bool(enabled),
+                                "subject": subject, "text": text}
+        return True, "демо: автоответчик изменён"
+    path = _sieve_path(email)
+    old_sieve = _read(path)
+    try:
+        if enabled:
+            if not os.path.isdir(os.path.dirname(path)):
+                return False, "папка ящика не найдена"
+            script = ('require ["vacation"];\n'
+                      'vacation :days 3 :subject "%s" "%s";\n'
+                      % (_sieve_escape(subject),
+                         _sieve_escape(text)))
+            _write(path, script, mode=0o600)
+            okc, err = _lmtp_on()
+            if not okc:
+                raise RuntimeError(err)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            others = any(
+                (m.get("autoresponder") or {}).get("enabled")
+                for m in data["mailboxes"] if m is not box)
+            okc, err = _lmtp_off(force=not others)
+            if not okc:
+                raise RuntimeError(err)
+    except Exception as e:  # noqa: BLE001
+        # откат файла и режима доставки
+        try:
+            if old_sieve:
+                _write(path, old_sieve, mode=0o600)
+            else:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            _lmtp_off(force=True) if not any(
+                (m.get("autoresponder") or {}).get("enabled")
+                for m in data["mailboxes"]) else None
+        except Exception:  # noqa: BLE001
+            pass
+        return False, "автоответчик не применён: %s" % str(e)[:200]
+    if not CTX.demo:
+        run(["chown", "%s:%s" % (VMAIL_USER, VMAIL_USER), path],
+            as_root=True, timeout=15)
+    box["autoresponder"] = {"enabled": bool(enabled),
+                            "subject": subject, "text": text}
+    CTX.store.save()
+    CTX.store.log_action("Почта: автоответчик %s %s"
+                         % (email, "включён" if enabled else "выключен"))
+    return True, ("автоответчик %s включён" % email if enabled
+                  else "автоответчик %s выключен" % email)
 
 
 # ------------------------------------------------------------- тест доставки
