@@ -38,12 +38,18 @@ const ipOptions = computed(() => {
   return opts;
 });
 
-onMounted(async () => {
+async function loadIps(): Promise<void> {
   try {
     const d = await api('/api/ips');
     ipRows.value = d.ips || [];
   } catch (e) { ipRows.value = []; }
-});
+}
+
+function setCdn(v: boolean): void {
+  siteState.f_cdn = v ? 'cloudflare' : '';
+}
+
+onMounted(() => { void loadIps(); });
 
 /* режим обслуживания */
 const maintBusy = ref(false);
@@ -123,6 +129,18 @@ function auditPillText(st: string): string {
           <div class="faint" style="font-size:11.5px;margin-top:4px">
             Привязка <b>listen</b> nginx к адресу сервера. Смена применится
             кнопкой «Сохранить»; список адресов и NAT — в разделе «IP-адреса».
+          </div>
+        </div>
+        <div class="field">
+          <label>Прокси / CDN</label>
+          <UiCheckbox :model-value="siteState.f_cdn === 'cloudflare'"
+                      @update:model-value="setCdn">
+            Сайт работает через Cloudflare
+          </UiCheckbox>
+          <div class="faint" style="font-size:11.5px;margin-top:4px">
+            Определяется автоматически по DNS (A-записи Cloudflare). Если
+            домен proxied через Cloudflare, но пометка не появилась —
+            включите вручную. На работу сайта не влияет.
           </div>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:8px;padding-top:4px">

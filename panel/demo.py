@@ -75,6 +75,9 @@ def seed_demo(data, home):
     ]
     for s in sites:
         s.setdefault("ip", "10.130.0.13")
+    if sites:
+        sites[0]["cdn"] = "cloudflare"
+        sites[0]["cdn_checked"] = True
     data["sites"] = sites
     data["mail"] = {
         "domains": [{"domain": "example.ru",

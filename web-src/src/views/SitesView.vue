@@ -351,6 +351,9 @@ onBeforeUnmount(() => { unmounted = true; });
                 <tr>
                   <td>
                     <b>{{ s.domain }}</b>
+                    <span v-if="s.cdn === 'cloudflare'" class="pill info"
+                          title="Домен proxied через Cloudflare — DNS указывает на Cloudflare, а не на сервер">
+                      Cloudflare</span>
                     <span v-if="!s.enabled" class="pill warn">отключён</span>
                     <span v-if="s.maintenance" class="pill warn">обслуживание</span>
                     <span v-if="!sslActive(s) && dnsInfo[s.id]" class="pill"

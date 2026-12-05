@@ -33,7 +33,8 @@ SETTINGS_KEYS = ("theme", "backup_retention", "auto_backup_cron",
 # поля сайта, переносимые при экспорте
 SITE_KEYS = ("domain", "parent", "enabled", "maintenance", "webserver",
              "php", "php_modules", "docroot", "security", "node", "fpm",
-             "ip", "aliases", "redirects", "error_pages", "hotlink")
+             "ip", "aliases", "redirects", "error_pages", "hotlink",
+             "cdn", "cdn_checked")
 
 
 def export_data():
@@ -132,6 +133,8 @@ def _create_site(row, report):
         "error_pages": (row.get("error_pages")
                         if isinstance(row.get("error_pages"), dict) else {}),
         "hotlink": bool(row.get("hotlink")),
+        "cdn": "cloudflare" if row.get("cdn") == "cloudflare" else "",
+        "cdn_checked": bool(row.get("cdn_checked")),
         "docroot": docroot or (CTX.www_root + "/" + domain
                                + "/public_html"),
         "ssl": {"kind": "none", "domains": [], "expires": ""},

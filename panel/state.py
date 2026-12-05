@@ -205,6 +205,8 @@ class Store:
             site.setdefault("redirects", [])
             site.setdefault("error_pages", {})
             site.setdefault("hotlink", False)
+            site.setdefault("cdn", "")
+            site.setdefault("cdn_checked", False)
             sec = site.setdefault("security", default_security())
             for key, val in default_security().items():
                 sec.setdefault(key, val)

@@ -2,9 +2,11 @@
 /* ============ Страница «Живучесть» (старый id 'health') ============ */
 import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { api } from '../api/client';
-import { toastErr } from '../lib/toast';
+import { toast, toastErr } from '../lib/toast';
+import { confirmDlg } from '../lib/confirm';
 import { fmtDate } from '../lib/format';
 import { drawUptime } from '../lib/charts';
+import UiIcon from '../components/UiIcon.vue';
 import type { SiteRow, HealthReport } from './monitoring/types';
 
 interface HealthRow { s: SiteRow; h: HealthReport | null }
@@ -50,6 +52,20 @@ function extCls(r: HealthRow): string {
 }
 function incCount(r: HealthRow): number {
   return (r.h?.incidents || []).length;
+}
+
+function resetHealth(r: HealthRow): void {
+  confirmDlg('Сбросить историю проверок?',
+    'Для сайта ' + r.s.domain + ' будут удалены накопленные проверки, ' +
+    'проценты доступности и инциденты. Следующая проверка начнёт историю заново.',
+    async () => {
+      try {
+        const res = await api('/api/site/' + r.s.id + '/health_reset',
+          { method: 'POST', body: {} });
+        toast(res.message);
+        await load();
+      } catch (e) { toastErr(e); }
+    });
 }
 
 async function load(): Promise<void> {
@@ -99,11 +115,14 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
       <div class="twrap"><table>
         <thead><tr>
           <th>Сайт</th><th>Доступность 24 ч</th><th>7 дней</th><th>Ответ</th>
-          <th>Инциденты</th><th>Проверки (12 ч)</th>
+          <th>Инциденты</th><th>Проверки (12 ч)</th><th></th>
         </tr></thead>
         <tbody>
           <tr v-for="r in rows" :key="r.s.id">
             <td><b>{{ r.s.domain }}</b>
+              <span v-if="r.s.cdn === 'cloudflare'" class="pill info"
+                    title="Домен proxied через Cloudflare: прямой IP сервера может быть закрыт, проверка идёт через локальный nginx">
+                Cloudflare</span>
               <span v-if="!r.s.enabled" class="pill warn">отключён</span>
               <span v-if="r.s.maintenance" class="pill warn">обслуживание</span></td>
             <td><span class="pill" :class="upPillCls(r.h?.uptime_24h)">{{ upPillTxt(r.h?.uptime_24h) }}</span></td>
@@ -127,6 +146,11 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
             </td>
             <td style="min-width:200px">
               <canvas class="spark" :ref="(el) => setSpark(r.s.id, el)"></canvas>
+            </td>
+            <td>
+              <button class="btn sm" title="Сбросить историю проверок"
+                      @click="resetHealth(r)">
+                <UiIcon name="refresh" :size="13" /> Сброс</button>
             </td>
           </tr>
         </tbody>

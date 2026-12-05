@@ -33,6 +33,7 @@ export interface Site {
   redirects?: { from: string; to: string; code: number }[];
   error_pages?: Record<string, string>;
   hotlink?: boolean;
+  cdn?: string;
   [k: string]: any;
 }
 
@@ -76,6 +77,7 @@ export const siteState = reactive({
   f_redirects: [] as { from: string; to: string; code: number }[],
   f_error_pages: {} as Record<string, string>,
   f_hotlink: false,
+  f_cdn: '',
   fpmReco: '',
 });
 
@@ -126,6 +128,7 @@ export function fillSiteState(s: Site, phpData: { versions: Record<string, strin
       siteState.f_error_pages[code] = '';
   }
   siteState.f_hotlink = !!s.hotlink;
+  siteState.f_cdn = s.cdn === 'cloudflare' ? 'cloudflare' : '';
   siteState.fpmReco = '';
 }
 
@@ -177,6 +180,7 @@ export function buildSaveBody(): Record<string, unknown> {
     })),
     error_pages: { ...siteState.f_error_pages },
     hotlink: siteState.f_hotlink,
+    cdn: siteState.f_cdn,
   };
 }
 

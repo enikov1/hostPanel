@@ -48,11 +48,33 @@ def snapshot_disk(site):
 
 def _server_public_ip():
     """Первый публичный IPv4 сервера (для проверки через внешний адрес)."""
+    import ipaddress
     code, out, _ = run(["hostname", "-I"], timeout=10)
     for ip in (out or "").split():
-        if ":" not in ip and not ip.startswith(("127.", "10.", "192.168.")):
-            return ip
+        if ":" in ip:
+            continue
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if addr.is_private or addr.is_loopback or addr.is_link_local or \
+                addr.is_reserved or addr.is_multicast:
+            continue
+        return ip
     return ""
+
+
+def _site_check_ip(site):
+    """IP, на котором реально слушает сайт.
+
+    Если сайт привязан к конкретному адресу (listen <ip>:80), проверка
+    через 127.0.0.1 попадает в default server и даёт 404 — именно из-за
+    этого сайт с выбранным IP выглядел «недоступным». Для сайтов без
+    привязки проверяем 127.0.0.1 (listen 80 слушает все интерфейсы).
+    """
+    from . import ips
+    bound = ips.bind_ip((site or {}).get("ip"))
+    return bound or "127.0.0.1"
 
 
 def _check_via_ip(site, ip):
@@ -96,7 +118,8 @@ def check_site(site):
                       "code": 200 if ok else 502})
         _record(h, entry, site)
         return entry
-    url = "http://127.0.0.1/"
+    check_ip = _site_check_ip(site)
+    url = "http://%s/" % check_ip
     req = urllib.request.Request(
         url, headers={"Host": site["domain"], "User-Agent": "HostPanel/health"})
     import time
@@ -112,10 +135,12 @@ def check_site(site):
         entry["code"] = 0
         entry["ok"] = False
     entry["ms"] = max(1, int((time.time() - t0) * 1000))
-    # параллельная проверка через публичный IP (не в демо)
-    if not CTX.demo:
+    # параллельная проверка через публичный IP (не в демо).
+    # Для Cloudflare-сайтов прямой IP может быть намеренно закрыт
+    # файрволом (доступ только через Cloudflare) — не считаем это сбоем.
+    if not CTX.demo and (site.get("cdn") != "cloudflare"):
         ip = _server_public_ip()
-        if ip:
+        if ip and ip != check_ip:
             try:
                 entry["ext"] = _check_via_ip(site, ip)
             except Exception:  # noqa: BLE001

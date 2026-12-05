@@ -11,6 +11,7 @@ from ..context import CTX, site_docroot_abs
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
     health, confeditor, packages, jobs
 from ..core import ips as ips_mod
+from ..core import cdn as cdn_mod
 from .router import get, post, ok, err, done, site_or_404
 
 
@@ -39,6 +40,14 @@ def _new_site_id():
 @get("/api/sites")
 def list_sites(handler, qs):
     st = CTX.store.data
+    # Cloudflare-прокси определяем по DNS один раз на сайт (не в демо и
+    # не на каждом запросе); сбой DNS не должен ломать список сайтов
+    if not CTX.demo:
+        try:
+            if cdn_mod.detect_sites(st.get("sites", [])):
+                CTX.store.save()
+        except Exception:  # noqa: BLE001
+            pass
     out = []
     for s in st["sites"]:
         d = dict(s)
@@ -206,7 +215,8 @@ def _create_site_impl(body, report=None):
                  "port": node_port,
                  "script": str(body.get("node_script") or "app.js")[:200]},
         "security": {}, "created": utils.now_str(), "db_id": 0,
-        "aliases": [], "redirects": [], "error_pages": {}, "hotlink": False}
+        "aliases": [], "redirects": [], "error_pages": {}, "hotlink": False,
+        "cdn": "", "cdn_checked": False}
     site["security"] = default_security()
     if site["webserver"] == "static":
         site["php"] = ""
@@ -646,6 +656,12 @@ def update_site(handler, body):
         site["redirects"] = redirects
     if "hotlink" in body:
         site["hotlink"] = bool(body["hotlink"])
+    if "cdn" in body:
+        cdn = str(body.get("cdn") or "").strip().lower()
+        if cdn not in ("", "cloudflare"):
+            return err("недопустимый CDN: поддерживается cloudflare")
+        site["cdn"] = cdn
+        site["cdn_checked"] = True
     if "enabled" in body:
         site["enabled"] = bool(body["enabled"])
     # Выключенный сайт должен отдавать заглушку 503, а не обычный конфиг:
@@ -936,6 +952,22 @@ def site_health(handler, qs, sid):
     if not site:
         return err("сайт не найден", 404)
     return ok(report=health.site_report(site))
+
+
+@post("/api/site/:sid/health_reset")
+def site_health_reset(handler, body, sid):
+    """Сбрасывает проверки/инциденты сайта (полезно после починки)."""
+    site = CTX.store.find_site(sid)
+    if not site:
+        return err("сайт не найден", 404)
+    from ..context import STATE_LOCK
+    with STATE_LOCK:
+        h = CTX.store.data.setdefault("health", {}).setdefault(
+            site["domain"], {"checks": [], "incidents": []})
+        h["checks"] = []
+        h["incidents"] = []
+        CTX.store.save()
+    return done("история проверок %s сброшена" % site["domain"])
 
 
 @get("/api/site/:sid/dns_check")
