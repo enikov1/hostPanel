@@ -45,6 +45,8 @@ export function toast(msg: string, kind = 'ok'): void {
 }
 
 export function toastErr(e: unknown): void {
+  // сетевые сбои показывает общее окно «Нет связи», тост не нужен
+  if (e && (e as any).network) return;
   const err = e as { message?: string };
   toast(explainError(err.message || String(e)), 'err');
 }

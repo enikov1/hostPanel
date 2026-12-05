@@ -13,7 +13,9 @@ import ForcePwModal from './components/ForcePwModal.vue';
 import WelcomeWizard from './components/WelcomeWizard.vue';
 import ToastHost from './components/ToastHost.vue';
 import UpdateOverlay from './components/UpdateOverlay.vue';
+import NetworkOverlay from './components/NetworkOverlay.vue';
 import { resumePanelUpdate } from './lib/updateState';
+import { reportNetworkError, waitForNetwork, startNetworkWatch } from './lib/network';
 import { navPath } from './router';
 
 const authed = ref<boolean | null>(null); // null = ещё проверяем
@@ -49,23 +51,49 @@ provide('gotoSection', gotoSection);
 
 onMounted(async () => {
   setUnauthorizedHook(exitToLogin);
+  startNetworkWatch();
   try { applyThemeFromStorage(); } catch (e) { /* noop */ }
   // если панель обновлялась — показываем заглушку ожидания
   resumePanelUpdate();
   // статус сессии спрашиваем у /api/login-state — он ВСЕГДА отвечает 200,
-  // поэтому до входа в консоли нет ни одного 401
-  const st = await fetch('/api/login-state').then((r) => r.json()).catch(() => null);
+  // поэтому до входа в консоли нет ни одного 401. При обрыве сети не
+  // показываем экран входа, а ждём восстановления (окно «Нет связи»).
+  const st = await loadLoginState();
   session.defaultPw = !!(st && st.default_password);
   session.version = st && st.version ? 'v' + st.version : '';
   if (!st || !st.auth) { authed.value = false; return; }
   try {
-    Object.assign(me, await api('/api/me'));
+    Object.assign(me, await loadMeWithNetwork());
     me.ok = true;
   } catch (e) { authed.value = false; return; }
   enterApp();
   if (me.must_change_password) setTimeout(() => { showForcePw.value = true; }, 400);
   else maybeWizard();
 });
+
+async function loadLoginState(): Promise<any> {
+  for (;;) {
+    try {
+      const r = await fetch('/api/login-state', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.json();
+    } catch (e) {
+      reportNetworkError(e);
+      await waitForNetwork();
+      await new Promise((r2) => setTimeout(r2, 800));
+    }
+  }
+}
+
+async function loadMeWithNetwork(): Promise<any> {
+  try {
+    return await api('/api/me');
+  } catch (e: any) {
+    if (!e || !e.network) throw e;
+    await waitForNetwork();
+    return await api('/api/me');
+  }
+}
 
 function maybeWizard(): void {
   let done = false;
@@ -146,6 +174,7 @@ function applyThemeFromStorage(): void { /* тема применена в main.
   <ConfirmHost />
   <ToastHost />
   <UpdateOverlay />
+  <NetworkOverlay />
 </template>
 
 <style>
