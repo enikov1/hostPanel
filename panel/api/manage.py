@@ -27,7 +27,8 @@ def backups_create(handler, body):
             site_ids = [int(x) for x in site_ids]
         except (TypeError, ValueError):
             return err("некорректный site_ids")
-    meta = backup.create(site_ids, bool(body.get("with_db", True)))
+    meta = backup.create(site_ids, bool(body.get("with_db", True)),
+                         bool(body.get("include_mail")))
     return done("резервная копия создана: %s"
                 % utils.human_size(meta["size"]), {"backup": meta})
 
@@ -403,26 +404,35 @@ def firewall(handler, qs):
 
 @post("/api/firewall/add")
 def firewall_add(handler, body):
-    import re
-    port = str(body.get("port", ""))
-    if not re.match(r"^\d{1,5}(/\d{1,5})?(:\d{1,5})?$", port):
-        return err("некорректный порт")
-    # диапазон (8000:8080, 100/200) — проверяем ОБА конца на 1–65535
-    for part in re.split(r"[:/]", port):
-        if not (1 <= int(part) <= 65535):
-            return err("некорректный порт")
-    if body.get("action", "allow") not in ("allow", "deny"):
-        return err("некорректное действие")
-    proto = str(body.get("proto", "tcp") or "tcp").lower()
-    if proto not in ("tcp", "udp", "both"):
-        return err("некорректный протокол (tcp/udp)")
-    # ufw: proto указывается один раз; 'both' — правило без proto
-    okc, errs = services.firewall_add(port, body.get("action", "allow"),
-                                      "" if proto == "both" else proto,
-                                      body.get("comment", ""))
+    okc, errs = services.firewall_add(
+        body.get("port"), body.get("action", "allow"),
+        str(body.get("proto", "tcp") or "tcp"),
+        body.get("comment", ""), body.get("source", ""),
+        body.get("direction", "in"))
     if okc:
         return done("правило добавлено")
     return err(errs, 500)
+
+
+@post("/api/firewall/update")
+def firewall_update(handler, body):
+    okc, msg = services.firewall_update(
+        body.get("number"), body.get("port"),
+        body.get("action", "allow"),
+        str(body.get("proto", "tcp") or "tcp"),
+        body.get("comment", ""), body.get("source", ""),
+        body.get("direction", "in"))
+    if okc:
+        return done(msg)
+    return err(msg, 400)
+
+
+@post("/api/firewall/delete")
+def firewall_delete(handler, body):
+    okc, msg = services.firewall_delete(body.get("number"))
+    if okc:
+        return done(msg)
+    return err(msg, 400)
 
 
 # ---------------------------------------------------------------- файлы ---

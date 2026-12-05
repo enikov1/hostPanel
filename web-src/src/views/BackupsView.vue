@@ -10,7 +10,7 @@ import UiIcon from '../components/UiIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 
-interface Backup { id: string; created: string; size: number; sites?: string[]; with_db?: boolean }
+interface Backup { id: string; created: string; size: number; sites?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean }
 
 const loading = ref(true);
 const backups = ref<Backup[]>([]);
@@ -40,9 +40,11 @@ onMounted(() => {
 /* ---------- создание копии ---------- */
 const crtDlg = ref(false);
 const crtWithDb = ref(true);
+const crtMail = ref(false);
 
 function createBackupDlg(): void {
   crtWithDb.value = true;
+  crtMail.value = false;
   crtDlg.value = true;
 }
 
@@ -52,7 +54,7 @@ async function createBackup(): Promise<void> {
   creating.value = true;
   try {
     toast('Создаётся резервная копия…');
-    const r = await api('/api/backups/create', { method: 'POST', body: { with_db: crtWithDb.value } });
+    const r = await api('/api/backups/create', { method: 'POST', body: { with_db: crtWithDb.value, include_mail: crtMail.value } });
     crtDlg.value = false;
     // сервер уже пишет размер в message — второй раз не добавляем
     toast(r.message || 'готово');
@@ -123,7 +125,7 @@ async function dlBackup(b: Backup): Promise<void> {
             <tbody>
               <tr v-for="b in backups" :key="b.id">
                 <td class="mono">{{ fmtDate(b.created) }}</td>
-                <td>{{ (b.sites || []).join(', ') || '—' }}<template v-if="b.with_db"> + БД</template></td>
+                <td>{{ (b.sites || []).join(', ') || '—' }}<template v-if="b.with_db"> + MySQL</template><template v-if="b.with_pg"> + PostgreSQL</template><template v-if="b.with_mail"> + почта</template></td>
                 <td>{{ fmtSize(b.size) }}</td>
                 <td>
                   <div class="actions-cell">
@@ -148,9 +150,11 @@ async function dlBackup(b: Backup): Promise<void> {
 
     <!-- ======== создание копии ======== -->
     <AppModal :open="crtDlg" title="Резервное копирование" @close="crtDlg = false">
-      <UiCheckbox v-model="crtWithDb">Включить дампы баз данных</UiCheckbox>
-      <div class="notice info">В архив войдут файлы всех сайтов, дампы MySQL и настройки
-        панели. Хранятся последние копии (см. Настройки).</div>
+      <UiCheckbox v-model="crtWithDb">Включить дампы баз данных (MySQL и PostgreSQL)</UiCheckbox>
+      <UiCheckbox v-model="crtMail">Включить почтовые ящики (/var/vmail)</UiCheckbox>
+      <div class="notice info">В архив войдут файлы всех сайтов, дампы MySQL/PostgreSQL,
+        настройки панели<template v-if="crtMail"> и письма почтовых ящиков</template>.
+        Хранятся последние копии (см. Настройки).</div>
       <template #footer>
         <button class="btn primary" :disabled="creating" @click="createBackup()">
           <UiIcon name="archive" :size="15" /> Создать</button>

@@ -312,14 +312,19 @@ def firewall_status():
     if CTX.demo:
         return {"active": True, "backend": "ufw (демо)",
                 "rules": [
-                    {"port": "22", "proto": "tcp", "action": "allow",
-                     "from": "любой", "comment": "SSH"},
-                    {"port": "80", "proto": "tcp", "action": "allow",
-                     "from": "любой", "comment": "HTTP"},
-                    {"port": "443", "proto": "tcp", "action": "allow",
-                     "from": "любой", "comment": "HTTPS"},
-                    {"port": "3306", "proto": "tcp", "action": "deny",
-                     "from": "любой", "comment": "MySQL только локально"},
+                    {"number": 1, "port": "22", "proto": "tcp",
+                     "action": "allow", "direction": "in", "source": "",
+                     "from": "из любой сети", "comment": "SSH"},
+                    {"number": 2, "port": "80", "proto": "tcp",
+                     "action": "allow", "direction": "in", "source": "",
+                     "from": "из любой сети", "comment": "HTTP"},
+                    {"number": 3, "port": "443", "proto": "tcp",
+                     "action": "allow", "direction": "in", "source": "",
+                     "from": "из любой сети", "comment": "HTTPS"},
+                    {"number": 4, "port": "3306", "proto": "tcp",
+                     "action": "deny", "direction": "in", "source": "",
+                     "from": "из любой сети",
+                     "comment": "MySQL только локально"},
                 ],
                 "banned": ["45.155.205.11", "185.222.57.90"]}
     if have("ufw"):
@@ -328,57 +333,167 @@ def firewall_status():
         active = out.startswith("Status: active")
         for line in out.splitlines()[3:]:
             # формат: "[ 1] 22/tcp  ALLOW IN  Anywhere (v6)"
-            m = re.match(r"\[\s*\d+\]\s+(\S+)\s+(ALLOW|DENY|REJECT|LIMIT)"
-                         r"(?:\s+\S+)?\s+(.*)", line)
-            if m:
-                frm = m.group(3).strip()
-                comment = ""
-                mc = re.search(r"\(comment '([^']*)'\)", frm)
-                if mc:
-                    comment = mc.group(1)
-                    frm = frm.replace(mc.group(0), "").strip()
-                # человекочитаемый источник вместо ufw-жаргона
-                if frm in ("Anywhere", "Anywhere (v6)"):
+            m = re.match(r"\[\s*(\d+)\]\s+(\S+)\s+"
+                         r"(ALLOW|DENY|REJECT|LIMIT)"
+                         r"(?:\s+(IN|OUT|FWD))?\s+(.*)", line)
+            if not m:
+                continue
+            number = int(m.group(1))
+            port_proto = m.group(2)
+            action = m.group(3).lower()
+            direction = (m.group(4) or "in").lower()
+            rest = m.group(5).strip()
+            comment = ""
+            mc = re.search(r"\(comment '([^']*)'\)", rest)
+            if mc:
+                comment = mc.group(1)
+                rest = rest.replace(mc.group(0), "").strip()
+            source = ""
+            if rest.startswith("Anywhere"):
+                if "(v6)" in rest:
+                    source = "::/0"
+                    frm = "из любой сети (IPv6)"
+                else:
                     frm = "из любой сети"
-                elif "(v6)" in frm:
-                    frm = frm.replace("(v6)", "").strip() + " (IPv6)"
-                rules.append({"port": m.group(1).split("/")[0],
-                              "proto": (m.group(1).split("/") + ["tcp"])[1],
-                              "action": m.group(2).lower(),
-                              "from": frm, "comment": comment})
+            else:
+                # "1.2.3.4" / "1.2.3.4/24" / "2001:db8::/32"
+                source = rest.split()[0] if rest else ""
+                frm = source + (" (IPv6)" if ":" in source else "")
+                if " on " in rest:
+                    frm += " · " + rest.split(" on ", 1)[1]
+            parts = port_proto.split("/")
+            rules.append({"number": number,
+                          "port": parts[0],
+                          "proto": (parts + ["tcp"])[1],
+                          "action": action, "direction": direction,
+                          "source": source, "from": frm,
+                          "comment": comment})
         return {"active": active, "backend": "ufw", "rules": rules,
                 "banned": []}
     return {"active": False, "backend": "не найден (ufw не установлен)",
             "rules": [], "banned": []}
 
 
-def firewall_add(port, action="allow", proto="tcp", comment=""):
-    import re
-    if not re.match(r"^\d{1,5}(/\d{1,5})?(:\d{1,5})?$", str(port)):
-        return False, "некорректный порт"
-    if action not in ("allow", "deny"):
-        return False, "некорректное действие"
-    if not (1 <= int(str(port).split("/")[0].split(":")[0]) <= 65535):
-        return False, "порт вне диапазона 1–65535"
+def _valid_port_spec(port):
+    if not re.match(r"^\d{1,5}(/\d{1,5})?(:\d{1,5})?$", str(port or "")):
+        return False
+    for part in re.split(r"[:/]", str(port)):
+        if not (1 <= int(part) <= 65535):
+            return False
+    return True
+
+
+def _firewall_validate(port, action, proto, direction, source, comment):
+    """Общая проверка полей правила. (ok, error, clean dict)."""
+    import ipaddress
+    port = str(port or "").strip()
+    if not _valid_port_spec(port):
+        return False, "некорректный порт (пример: 80, 3000:3010, 60000/udp)", None
+    action = str(action or "allow").lower()
+    if action not in ("allow", "deny", "reject", "limit"):
+        return False, "недопустимое действие", None
+    proto = str(proto or "tcp").lower()
+    if proto not in ("tcp", "udp", "both"):
+        return False, "недопустимый протокол (tcp/udp/both)", None
+    direction = str(direction or "in").lower()
+    if direction not in ("in", "out"):
+        return False, "направление: in или out", None
+    source = str(source or "").strip()
+    if source and source.lower() not in ("any", "anywhere"):
+        try:
+            ipaddress.ip_network(source, strict=False)
+        except ValueError:
+            return False, ("некорректный источник: IP, CIDR или пусто "
+                           "(любой адрес)"), None
+    elif source.lower() in ("any", "anywhere"):
+        source = ""
+    bad = chr(39) + chr(34) + chr(13) + chr(10)
+    comment = str(comment or "")
+    for ch in bad:
+        comment = comment.replace(ch, "")
+    return True, "", {"port": port, "action": action, "proto": proto,
+                      "direction": direction, "source": source,
+                      "comment": comment.strip()[:100]}
+
+
+def firewall_add(port, action="allow", proto="tcp", comment="",
+                 source="", direction="in"):
+    okc, err, rule = _firewall_validate(port, action, proto, direction,
+                                        source, comment)
+    if not okc:
+        return False, err
     if CTX.demo:
         return True, "демо: правило добавлено"
     if not have("ufw"):
         return False, "ufw не установлен"
-    # proto может быть пустым ('both') — тогда не указываем его вовсе
-    cmd = ["ufw", action]
-    if proto:
-        cmd += ["proto", proto]
-    cmd += ["to", "any", "port", str(port).split("/")[0]]
-    # ufw поддерживает комментарий к правилу (виден в status numbered)
-    bad = chr(39) + chr(34) + chr(13) + chr(10)
-    comment = str(comment or '')
-    for ch in bad:
-        comment = comment.replace(ch, '')
-    comment = comment.strip()[:100]
-    if comment:
-        cmd += ["comment", comment]
+    cmd = ["ufw", rule["action"], rule["direction"]]
+    if rule["proto"] != "both":
+        cmd += ["proto", rule["proto"]]
+    if rule["source"]:
+        cmd += ["from", rule["source"]]
+    cmd += ["to", "any", "port", rule["port"]]
+    if rule["comment"]:
+        cmd += ["comment", rule["comment"]]
     code, _, err = run(cmd, as_root=True)
     return code == 0, err
+
+
+def _firewall_rule(number):
+    for r in firewall_status()["rules"]:
+        if r.get("number") == number:
+            return r
+    return None
+
+
+def firewall_delete(number):
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        return False, "некорректный номер правила"
+    if number <= 0:
+        return False, "некорректный номер правила"
+    if CTX.demo:
+        return True, "демо: правило удалено"
+    if not have("ufw"):
+        return False, "ufw не установлен"
+    code, out, err = run(["ufw", "--force", "delete", str(number)],
+                         as_root=True)
+    if code != 0:
+        return False, (err or out or "ufw delete: ошибка")[:300]
+    return True, "правило удалено"
+
+
+def firewall_update(number, port, action="allow", proto="tcp",
+                    comment="", source="", direction="in"):
+    """Меняет правило: удаляет старое и добавляет новое.
+
+    Перед удалением запоминаем старое правило; если добавление не удалось,
+    пытаемся вернуть его, чтобы не оставить порт без защиты.
+    """
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        return False, "некорректный номер правила"
+    old = _firewall_rule(number)
+    if not old:
+        return False, "правило не найдено"
+    okc, err, _rule = _firewall_validate(port, action, proto, direction,
+                                         source, comment)
+    if not okc:
+        return False, err
+    if CTX.demo:
+        return True, "демо: правило изменено"
+    okc, msg = firewall_delete(number)
+    if not okc:
+        return False, msg
+    okc, msg = firewall_add(port, action, proto, comment, source, direction)
+    if okc:
+        return True, "правило изменено"
+    # откат: возвращаем прежнее правило
+    firewall_add(old.get("port"), old.get("action"), old.get("proto"),
+                 old.get("comment"), old.get("source"),
+                 old.get("direction"))
+    return False, "не удалось применить новое правило: %s" % (msg or "")
 
 
 def journal(name, lines=200):
