@@ -184,6 +184,13 @@ CATALOG = [
     {"id": "nodejs", "group": "Инструменты", "name": "Node.js + npm",
      "desc": "Среда выполнения JavaScript (для сайтов nginx + Node.js)",
      "apt": ["nodejs", "npm"], "provide_bins": ["node"], "provide_units": []},
+    {"id": "pureftpd", "group": "Файлы", "name": "Pure-FTPd (FTP-сервер)",
+     "desc": "FTP-сервер для аккаунтов из раздела «FTP». Виртуальные "
+             "пользователи, chroot в папку сайта, квоты. Пассивные порты "
+             "30000–30009 нужно открыть в брандмауэре (кнопка в разделе)",
+     "apt": ["pure-ftpd"],
+     "provide_bins": ["pure-ftpd"], "provide_units": ["pure-ftpd"],
+     "post_install": [["systemctl", "enable", "--now", "pure-ftpd"]]},
     {"id": "git", "group": "Инструменты", "name": "Git",
      "desc": "Система контроля версий (деплой из репозитория)",
      "apt": ["git"], "provide_bins": ["git"], "provide_units": []},

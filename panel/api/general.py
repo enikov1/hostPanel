@@ -499,6 +499,8 @@ def search(handler, qs):
          "ip адрес nat пул привязка listen интерфейс"),
         ("DNS-зоны и записи", "/dns",
          "dns зона запись a mx txt cname spf dkim bind"),
+        ("FTP-аккаунты", "/ftp",
+         "ftp аккаунт доступ файлы pure-ftpd логин"),
     )
     for title, path, keys in actions:
         if q in title.lower() or q in keys:
@@ -517,6 +519,7 @@ def search(handler, qs):
             ("firewall", "Брандмауэр", "порты ufw файрвол"),
             ("ips", "IP-адреса", "ip адрес nat пул привязка"),
             ("dns", "DNS", "dns зона запись домен bind mx txt"),
+            ("ftp", "FTP", "ftp аккаунт доступ файлы логин"),
             ("settings", "Настройки", "пароль тема уведомления 2fa"),
             ("term", "Командная строка", "терминал shell")):
         if q in title.lower() or q in desc:

@@ -28,6 +28,8 @@ export const NAV: NavItem[] = [
     d: 'Почтовые ящики на вашем домене' },
   { path: '/files', t: 'Файловый менеджер', ic: 'folder', g: 'Ваш проект',
     d: 'Файлы сайтов: загрузка и правка' },
+  { path: '/ftp', t: 'FTP', ic: 'folder', g: 'Ваш проект',
+    d: 'FTP-аккаунты для доступа к папкам сайтов' },
   { path: '/backups', t: 'Резервные копии', ic: 'archive', g: 'Ваш проект',
     d: 'Копии сайтов и баз — восстановление в один клик' },
   { path: '/certificates', t: 'SSL-сертификаты', ic: 'lock', g: 'Ваш проект',
@@ -77,6 +79,9 @@ const routes: RouteRecordRaw[] = [
   { path: '/files', name: 'files',
     component: () => import('./views/FilesView.vue'),
     meta: { t: 'Файловый менеджер', d: 'Файлы сайтов: загрузка и правка' } },
+  { path: '/ftp', name: 'ftp',
+    component: () => import('./views/FtpView.vue'),
+    meta: { t: 'FTP', d: 'FTP-аккаунты для доступа к папкам сайтов' } },
   { path: '/backups', name: 'backups',
     component: () => import('./views/BackupsView.vue'),
     meta: { t: 'Резервные копии', d: 'Копии сайтов и баз — восстановление в один клик' } },
@@ -149,6 +154,7 @@ const NAV_ALIAS: Record<string, string> = {
   ip: '/ips',
   ips: '/ips',
   dns: '/dns',
+  ftp: '/ftp',
 };
 
 /** Для поиска/редиректов: путь раздела по его прежнему id. */

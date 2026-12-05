@@ -160,6 +160,7 @@ class Store:
             "sites": [],
             "ips": [],
             "dns": {"zones": []},
+            "ftp": {"accounts": []},
             "dbs": [],
             "backups": [],
             "cron": [],
@@ -216,6 +217,10 @@ class Store:
         if not isinstance(self.data.get("dns"), dict):
             self.data["dns"] = {"zones": []}
         self.data["dns"].setdefault("zones", [])
+        self.data.setdefault("ftp", {"accounts": []})
+        if not isinstance(self.data.get("ftp"), dict):
+            self.data["ftp"] = {"accounts": []}
+        self.data["ftp"].setdefault("accounts", [])
         self.data["settings"].setdefault("default_ip", "")
         self.data["settings"].setdefault("ssl_autorenew_enabled", True)
         self.data["settings"].setdefault("ssl_renew_cron", "30 3,15 * * *")
