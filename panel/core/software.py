@@ -194,6 +194,10 @@ CATALOG = [
     {"id": "git", "group": "Инструменты", "name": "Git",
      "desc": "Система контроля версий (деплой из репозитория)",
      "apt": ["git"], "provide_bins": ["git"], "provide_units": []},
+    {"id": "rclone", "group": "Инструменты", "name": "rclone (S3 и облака)",
+     "desc": "Загрузка резервных копий в S3-совместимые хранилища "
+             "(AWS, Yandex Object Storage, MinIO и др.)",
+     "apt": ["rclone"], "provide_bins": ["rclone"], "provide_units": []},
     {"id": "unzip", "group": "Инструменты", "name": "Архиваторы",
      "desc": "unzip/zip — работа с архивами в файловом менеджере",
      "apt": ["unzip", "zip"], "provide_bins": ["unzip"], "provide_units": []},

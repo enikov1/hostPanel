@@ -278,8 +278,10 @@ def delete(bid):
 
 # ------------------------------------------------- удалённое хранилище ----
 REMOTE_DEFAULT = {
-    "enabled": False, "proto": "ftps", "host": "", "port": 21,
-    "user": "", "pass": "", "path": "/hostpanel-backups",
+    "enabled": False, "kind": "ftp", "proto": "ftps", "host": "",
+    "port": 21, "user": "", "pass": "", "path": "/hostpanel-backups",
+    "s3_endpoint": "", "s3_region": "", "s3_bucket": "", "s3_access": "",
+    "s3_secret": "", "s3_prefix": "hostpanel",
 }
 
 
@@ -289,22 +291,86 @@ def remote_settings(mask=True):
     if isinstance(raw, dict):
         cfg.update({k: raw[k] for k in REMOTE_DEFAULT if k in raw})
     if mask:
-        cfg = {k: v for k, v in cfg.items() if k != "pass"}
+        cfg = {k: v for k, v in cfg.items()
+               if k not in ("pass", "s3_secret")}
         cfg["pass_set"] = bool(raw.get("pass") if isinstance(raw, dict)
                                else False)
+        cfg["s3_secret_set"] = bool(
+            raw.get("s3_secret") if isinstance(raw, dict) else False)
     return cfg
+
+
+def _s3_endpoint_ok(endpoint):
+    """Только https и публичный хост — без localhost/приватных адресов."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    endpoint = (endpoint or "").strip()
+    if not endpoint:
+        return "", ""
+    if "://" not in endpoint:
+        endpoint = "https://" + endpoint
+    p = urlsplit(endpoint)
+    if p.scheme != "https" or not p.hostname:
+        return None, "S3 endpoint должен быть https-адресом"
+    if p.hostname.lower() in ("localhost", "localhost.localdomain"):
+        return None, "недопустимый S3 endpoint"
+    try:
+        infos = socket.getaddrinfo(p.hostname, 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return None, "S3 endpoint не резолвится: %s" % p.hostname
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if ip.is_private or ip.is_loopback or ip.is_link_local or \
+                ip.is_reserved or ip.is_multicast:
+            return None, "S3 endpoint указывает на внутренний адрес"
+    return endpoint.rstrip("/"), ""
 
 
 def _remote_validate(body):
     import re as _re
+    kind = str(body.get("kind") or "ftp").lower()
+    if kind not in ("ftp", "ftps", "s3"):
+        return None, "тип хранилища: ftp, ftps или s3"
+    enabled = bool(body.get("enabled"))
+    if kind == "s3":
+        bucket = str(body.get("s3_bucket") or "").strip()
+        if not enabled and not bucket:
+            return dict(REMOTE_DEFAULT, enabled=False, kind="s3"), ""
+        if not _re.match(r"^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]$", bucket) \
+                or ".." in bucket:
+            return None, "некорректное имя S3-бакета"
+        endpoint, e = _s3_endpoint_ok(body.get("s3_endpoint"))
+        if e:
+            return None, e
+        prefix = str(body.get("s3_prefix") or "hostpanel").strip().strip("/")
+        if ".." in prefix or len(prefix) > 200:
+            return None, "некорректный префикс S3"
+        access = str(body.get("s3_access") or "").strip()[:200]
+        secret = body.get("s3_secret")
+        old = CTX.store.data.get("settings", {}).get("backup_remote", {})
+        if secret in (None, ""):
+            secret = old.get("s3_secret", "") if isinstance(old, dict) else ""
+        if not access or not secret:
+            return None, "для S3 укажите access key и secret key"
+        return {"enabled": enabled, "kind": "s3", "s3_bucket": bucket,
+                "s3_endpoint": endpoint,
+                "s3_region": str(body.get("s3_region") or "").strip()[:64],
+                "s3_access": access, "s3_secret": str(secret)[:500],
+                "s3_prefix": prefix}, ""
     proto = str(body.get("proto") or "ftps").lower()
     if proto not in ("ftp", "ftps"):
         return None, "протокол: ftp или ftps"
+    if kind in ("ftp", "ftps"):
+        proto = kind
     host = str(body.get("host") or "").strip()
-    if not host and not bool(body.get("enabled")):
-        # выключенное хранилище можно сохранить без заполненных полей
-        return {"enabled": False, "proto": proto, "host": "", "port": 21,
-                "user": "", "pass": "", "path": "/hostpanel-backups"}, ""
+    if not host and not enabled:
+        return {"enabled": False, "kind": "ftp", "proto": proto,
+                "host": "", "port": 21, "user": "", "pass": "",
+                "path": "/hostpanel-backups"}, ""
     if not _re.match(r"^[A-Za-z0-9.\-]{1,253}$", host) or ".." in host:
         return None, "некорректный хост FTP"
     try:
@@ -325,8 +391,8 @@ def _remote_validate(body):
         password = old.get("pass", "") if isinstance(old, dict) else ""
     if len(str(password)) > 500:
         return None, "слишком длинный пароль"
-    return {"enabled": bool(body.get("enabled")),
-            "proto": proto, "host": host, "port": port, "user": user,
+    return {"enabled": enabled, "kind": "ftp", "proto": proto,
+            "host": host, "port": port, "user": user,
             "pass": str(password), "path": path}, ""
 
 
@@ -338,8 +404,41 @@ def save_remote(body):
         CTX.store.data.setdefault("settings", {})["backup_remote"] = cfg
         CTX.store.save()
     CTX.store.log_action("Бэкапы: сохранено удалённое хранилище %s"
-                         % cfg["host"])
+                         % (cfg.get("host") or cfg.get("s3_bucket") or ""))
     return True, "удалённое хранилище сохранено"
+
+
+def _rclone_cfg(cfg):
+    """Временный rclone.conf 0600: ключи не видны в ps/аргументах."""
+    def q(v):
+        return str(v).replace("\r", "").replace("\n", "")
+    fd, path = tempfile.mkstemp(prefix="hp-rclone-", suffix=".conf")
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("[hp]\n")
+        f.write("type = s3\n")
+        f.write("provider = %s\n" % ("AWS" if not cfg.get("s3_endpoint")
+                                     else "Other"))
+        f.write("access_key_id = %s\n" % q(cfg.get("s3_access")))
+        f.write("secret_access_key = %s\n" % q(cfg.get("s3_secret")))
+        if cfg.get("s3_endpoint"):
+            f.write("endpoint = %s\n" % q(cfg["s3_endpoint"]))
+        if cfg.get("s3_region"):
+            f.write("region = %s\n" % q(cfg["s3_region"]))
+    return path
+
+
+def _rclone_target(cfg, filename=""):
+    prefix = (cfg.get("s3_prefix") or "").strip("/")
+    target = "hp:%s" % cfg.get("s3_bucket", "")
+    if prefix:
+        target += "/" + prefix
+    if filename:
+        target += "/" + filename
+    return target
 
 
 def _curl_cfg(cfg):
@@ -377,6 +476,22 @@ def remote_test(cfg=None):
     okc, err = _remote_validate(cfg)
     if okc is None:
         return False, err
+    if okc.get("kind") == "s3":
+        if not have("rclone"):
+            return False, "rclone не установлен — установите в «Установке ПО»"
+        rcfg = _rclone_cfg(okc)
+        try:
+            code, out, errs = run(
+                ["rclone", "lsd", "hp:" + okc["s3_bucket"],
+                 "--config", rcfg], timeout=60)
+            if code != 0:
+                return False, (errs or out or "S3: ошибка соединения")[:300]
+            return True, "S3-бакет %s доступен" % okc["s3_bucket"]
+        finally:
+            try:
+                os.remove(rcfg)
+            except OSError:
+                pass
     curl_cfg = _curl_cfg(okc)
     try:
         cmd = ["curl", "--config", curl_cfg, "--silent", "--show-error",
@@ -406,6 +521,23 @@ def remote_upload(local_path):
         return False, err
     if not os.path.isfile(local_path):
         return False, "локальный архив не найден"
+    if okc.get("kind") == "s3":
+        if not have("rclone"):
+            return False, "rclone не установлен"
+        rcfg = _rclone_cfg(okc)
+        try:
+            code, out, errs = run(
+                ["rclone", "copyto", local_path,
+                 _rclone_target(okc, os.path.basename(local_path)),
+                 "--config", rcfg], timeout=1800)
+            if code != 0:
+                return False, (errs or out or "S3: ошибка загрузки")[:300]
+            return True, "архив загружен в S3 %s" % okc["s3_bucket"]
+        finally:
+            try:
+                os.remove(rcfg)
+            except OSError:
+                pass
     curl_cfg = _curl_cfg(okc)
     try:
         cmd = ["curl", "--config", curl_cfg, "--silent", "--show-error",

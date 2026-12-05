@@ -23,15 +23,19 @@ const remoteDlg = ref(false);
 const remoteBusy = ref(false);
 const remoteTestBusy = ref(false);
 const remotePassSet = ref(false);
+const remoteS3SecretSet = ref(false);
 const remote = reactive({
-  enabled: false, proto: 'ftps', host: '', port: 21,
+  enabled: false, kind: 'ftp', proto: 'ftps', host: '', port: 21,
   user: '', pass: '', path: '/hostpanel-backups',
+  s3_endpoint: '', s3_region: '', s3_bucket: '', s3_access: '',
+  s3_secret: '', s3_prefix: 'hostpanel',
 });
 
 async function loadRemote(): Promise<void> {
   try {
     const d = await api('/api/backups/remote');
     remote.enabled = !!d.enabled;
+    remote.kind = d.kind === 's3' ? 's3' : 'ftps';
     remote.proto = d.proto || 'ftps';
     remote.host = d.host || '';
     remote.port = Number(d.port) || 21;
@@ -39,6 +43,13 @@ async function loadRemote(): Promise<void> {
     remote.path = d.path || '/hostpanel-backups';
     remote.pass = '';
     remotePassSet.value = !!d.pass_set;
+    remote.s3_endpoint = d.s3_endpoint || '';
+    remote.s3_region = d.s3_region || '';
+    remote.s3_bucket = d.s3_bucket || '';
+    remote.s3_access = d.s3_access || '';
+    remote.s3_secret = '';
+    remote.s3_prefix = d.s3_prefix || 'hostpanel';
+    remoteS3SecretSet.value = !!d.s3_secret_set;
   } catch (e) { /* тихо */ }
 }
 
@@ -52,9 +63,12 @@ async function remoteSave(): Promise<void> {
   remoteBusy.value = true;
   try {
     const r = await api('/api/backups/remote/save', { method: 'POST', body: {
-      enabled: remote.enabled, proto: remote.proto, host: remote.host,
-      port: Number(remote.port), user: remote.user, pass: remote.pass,
-      path: remote.path,
+      enabled: remote.enabled, kind: remote.kind, proto: remote.proto,
+      host: remote.host, port: Number(remote.port), user: remote.user,
+      pass: remote.pass, path: remote.path,
+      s3_endpoint: remote.s3_endpoint, s3_region: remote.s3_region,
+      s3_bucket: remote.s3_bucket, s3_access: remote.s3_access,
+      s3_secret: remote.s3_secret, s3_prefix: remote.s3_prefix,
     } });
     toast(r.message);
     remoteDlg.value = false;
@@ -67,9 +81,12 @@ async function remoteTest(): Promise<void> {
   remoteTestBusy.value = true;
   try {
     const r = await api('/api/backups/remote/test', { method: 'POST', body: {
-      enabled: remote.enabled, proto: remote.proto, host: remote.host,
-      port: Number(remote.port), user: remote.user, pass: remote.pass,
-      path: remote.path,
+      enabled: remote.enabled, kind: remote.kind, proto: remote.proto,
+      host: remote.host, port: Number(remote.port), user: remote.user,
+      pass: remote.pass, path: remote.path,
+      s3_endpoint: remote.s3_endpoint, s3_region: remote.s3_region,
+      s3_bucket: remote.s3_bucket, s3_access: remote.s3_access,
+      s3_secret: remote.s3_secret, s3_prefix: remote.s3_prefix,
     } });
     toast(r.message);
   } catch (e) { toastErr(e); }
@@ -174,8 +191,8 @@ async function dlBackup(b: Backup): Promise<void> {
           <UiIcon name="plus" :size="15" />Создать резервную копию</button>
         <button class="btn" @click="remoteOpen()">
           <UiIcon name="up" :size="15" />Хранилище</button>
-        <span v-if="remote.enabled && remote.host" class="pill ok">
-          <span class="dot"></span>удалённо: {{ remote.host }}</span>
+        <span v-if="remote.enabled && (remote.host || remote.s3_bucket)" class="pill ok">
+          <span class="dot"></span>удалённо: {{ remote.host || remote.s3_bucket }}</span>
         <span class="tb-spacer"></span>
         <span class="muted" style="font-size:13px">Копий: {{ backups.length }}</span>
       </div>
@@ -237,52 +254,96 @@ async function dlBackup(b: Backup): Promise<void> {
       <UiCheckbox v-model="remote.enabled">
         Загружать каждую новую копию в удалённое хранилище
       </UiCheckbox>
-      <div class="row">
-        <div class="field" style="flex:1">
-          <label>Протокол</label>
-          <UiSelect v-model="remote.proto"
-                    :options="[{ value: 'ftps', label: 'FTPS (TLS, рекомендуется)' },
-                               { value: 'ftp', label: 'FTP (без шифрования)' }]" />
-        </div>
-        <div class="field" style="width:110px">
-          <label>Порт</label>
-          <input v-model.number="remote.port" type="number" min="1" max="65535">
-        </div>
-      </div>
       <div class="field">
-        <label>Хост</label>
-        <input v-model="remote.host" type="text" class="mono"
-               placeholder="backup.example.com">
+        <label>Тип хранилища</label>
+        <UiSelect v-model="remote.kind"
+                  :options="[{ value: 'ftps', label: 'FTP/FTPS' },
+                             { value: 's3', label: 'S3-совместимое (AWS, Yandex, MinIO)' }]" />
       </div>
-      <div class="row">
-        <div class="field" style="flex:1">
-          <label>Пользователь</label>
-          <input v-model="remote.user" type="text" class="mono" autocomplete="off">
+      <template v-if="remote.kind !== 's3'">
+        <div class="row">
+          <div class="field" style="flex:1">
+            <label>Протокол</label>
+            <UiSelect v-model="remote.proto"
+                      :options="[{ value: 'ftps', label: 'FTPS (TLS, рекомендуется)' },
+                                 { value: 'ftp', label: 'FTP (без шифрования)' }]" />
+          </div>
+          <div class="field" style="width:110px">
+            <label>Порт</label>
+            <input v-model.number="remote.port" type="number" min="1" max="65535">
+          </div>
         </div>
-        <div class="field" style="flex:1">
-          <label>Пароль</label>
-          <input v-model="remote.pass" type="password" autocomplete="new-password"
-                 :placeholder="remotePassSet ? 'сохранён — оставьте пустым' : 'пароль FTP'">
+        <div class="field">
+          <label>Хост</label>
+          <input v-model="remote.host" type="text" class="mono"
+                 placeholder="backup.example.com">
         </div>
-      </div>
-      <div class="field">
-        <label>Папка на сервере</label>
-        <input v-model="remote.path" type="text" class="mono"
-               placeholder="/hostpanel-backups">
-        <div class="faint" style="font-size:11.5px;margin-top:4px">
-          Папка создаётся автоматически. Локальная копия остаётся на сервере
-          независимо от результата загрузки.
+        <div class="row">
+          <div class="field" style="flex:1">
+            <label>Пользователь</label>
+            <input v-model="remote.user" type="text" class="mono" autocomplete="off">
+          </div>
+          <div class="field" style="flex:1">
+            <label>Пароль</label>
+            <input v-model="remote.pass" type="password" autocomplete="new-password"
+                   :placeholder="remotePassSet ? 'сохранён — оставьте пустым' : 'пароль FTP'">
+          </div>
         </div>
-      </div>
+        <div class="field">
+          <label>Папка на сервере</label>
+          <input v-model="remote.path" type="text" class="mono"
+                 placeholder="/hostpanel-backups">
+        </div>
+      </template>
+      <template v-else>
+        <div class="field">
+          <label>Endpoint (пусто — AWS S3)</label>
+          <input v-model="remote.s3_endpoint" type="text" class="mono"
+                 placeholder="https://storage.yandexcloud.net">
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1">
+            <label>Region</label>
+            <input v-model="remote.s3_region" type="text" class="mono"
+                   placeholder="ru-central1">
+          </div>
+          <div class="field" style="flex:1">
+            <label>Бакет</label>
+            <input v-model="remote.s3_bucket" type="text" class="mono"
+                   placeholder="my-backups">
+          </div>
+        </div>
+        <div class="field">
+          <label>Access key</label>
+          <input v-model="remote.s3_access" type="text" class="mono"
+                 autocomplete="off">
+        </div>
+        <div class="field">
+          <label>Secret key</label>
+          <input v-model="remote.s3_secret" type="password"
+                 autocomplete="new-password"
+                 :placeholder="remoteS3SecretSet ? 'сохранён — оставьте пустым' : 'secret key'">
+        </div>
+        <div class="field">
+          <label>Префикс в бакете</label>
+          <input v-model="remote.s3_prefix" type="text" class="mono"
+                 placeholder="hostpanel">
+        </div>
+        <div class="notice info">
+          Для S3 нужен пакет <b>rclone</b> («Установка ПО»). Ключи
+          передаются через временный rclone.conf 0600 и не видны в
+          аргументах процесса. Endpoint — только https.
+        </div>
+      </template>
       <div class="notice info">
-        Поддерживается FTP и FTPS (явный TLS). Для FTPS используйте
-        сертификат хранилища; самоподписанный сертификат не принимается.
-        Пароль хранится в state.json (0600) и не отдаётся в интерфейс.
+        Поддерживаются FTP, FTPS (явный TLS) и S3-совместимые хранилища.
+        Пароли/ключи хранятся в state.json (0600) и не отдаются в интерфейс.
+        Локальная копия остаётся на сервере при любой ошибке загрузки.
       </div>
       <template #footer>
         <button class="btn primary" :disabled="remoteBusy" @click="remoteSave()">
           <UiIcon name="check" :size="15" /> {{ remoteBusy ? 'Сохраняю…' : 'Сохранить' }}</button>
-        <button class="btn" :disabled="remoteTestBusy || !remote.host"
+        <button class="btn" :disabled="remoteTestBusy || (remote.kind === 's3' ? !remote.s3_bucket : !remote.host)"
                 @click="remoteTest()">
           {{ remoteTestBusy ? 'Проверяю…' : 'Проверить соединение' }}</button>
         <button class="btn" @click="remoteDlg = false">Закрыть</button>
