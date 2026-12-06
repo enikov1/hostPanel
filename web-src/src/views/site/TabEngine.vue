@@ -76,9 +76,12 @@ async function load(): Promise<void> {
       installed.value = { ...installed.value, omro: c.cld };
     }
     const cldRunning = !!(c && c.running);
+    const cldDone = !!(c && c.task_done);
     running.value = cldRunning || !!d.running;
-    log.value = cldRunning ? (c.log || []) : (d.log || []);
-    error.value = (cldRunning ? c.error : d.error) || '';
+    // после завершения (в том числе с ошибкой) журнал и текст ошибки
+    // должны оставаться в карточке, иначе причина сбоя теряется
+    log.value = (cldRunning || cldDone) ? (c.log || []) : (d.log || []);
+    error.value = ((cldRunning || cldDone) ? c.error : d.error) || '';
   } catch (e) {
     // Не притворяемся, что движков нет: иначе UI предлагает установку
     // поверх уже работающего сайта (с очисткой корня).

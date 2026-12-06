@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { me } from './stores';
+import { api } from './api/client';
 
 export interface NavItem {
   path: string;
@@ -138,11 +139,31 @@ export const router = createRouter({
 /** Идёт загрузка раздела (ленивый chunk / навигация) — для индикатора. */
 export const routeLoading = ref(false);
 
-router.beforeEach((to) => {
+let mePromise: Promise<void> | null = null;
+
+/** Догружает /api/me до проверки экспертного маршрута.
+ *  При прямом заходе на /terminal раньше guard срабатывал раньше App.vue,
+ *  видел me.expert=false и отправлял на «Обзор». */
+async function ensureMe(): Promise<void> {
+  if (me.ok) return;
+  if (!mePromise) {
+    mePromise = api('/api/me').then((d: any) => {
+      Object.assign(me, d);
+      me.ok = true;
+    }).catch(() => { /* не авторизованы — App покажет вход */ })
+      .finally(() => { mePromise = null; });
+  }
+  await mePromise;
+}
+
+router.beforeEach(async (to) => {
   routeLoading.value = true;
   // «Простой» режим скрывает экспертные разделы не только из меню,
   // но и от прямого перехода по URL (например, /terminal).
-  if (to.meta.expert && !me.expert) return { path: '/' };
+  if (to.meta.expert) {
+    await ensureMe();
+    if (!me.expert) return { path: '/' };
+  }
   return true;
 });
 router.afterEach(() => {

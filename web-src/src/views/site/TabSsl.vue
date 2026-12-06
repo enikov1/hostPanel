@@ -266,7 +266,7 @@ function issuerText(site: Site): string {
       <template v-else-if="dnsResult">
         <div class="kv">
           <b>Домен</b><span class="mono">{{ dnsResult.domain }}
-            <span :class="dnsResult.dns_ok ? 'pill ok' : 'pill err'">{{ dnsResult.dns_ok ? 'указывает на этот сервер' : 'не указывает на этот сервер' }}</span></span>
+            <span :class="dnsResult.dns_ok ? 'pill ok' : 'pill err'">{{ dnsResult.dns_ok ? (dnsResult.via === 'cloudflare' ? 'за Cloudflare — трафик идёт через CDN' : 'указывает на этот сервер') : 'не указывает на этот сервер' }}</span></span>
           <b>A-записи</b><span class="mono">{{ (dnsResult.ipv4 || []).join(', ') || '—' }}</span>
           <b>AAAA-записи</b><span class="mono">{{ (dnsResult.ipv6 || []).join(', ') || '—' }}</span>
           <b>IP сервера</b><span class="mono">{{ (dnsResult.server_ips || []).join(', ') || '—' }}</span>

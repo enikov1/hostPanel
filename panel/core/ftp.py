@@ -259,16 +259,20 @@ def _apply():
         return False, err
     okc, err = _restart()
     if okc:
+        if not tls and tls_err:
+            return True, ("FTPS недоступен (%s); FTP работает без TLS"
+                          % tls_err)
         return True, ""
     # FTPS мог не подняться из-за сертификата/опции: безопасно
-    # возвращаемся к обычному FTP, чтобы не оставить службу лежать
+    # возвращаемся к обычному FTP, чтобы не оставить службу лежать.
+    # Это предупреждение, а не отказ: аккаунт должен создаться.
     if tls:
         _write_conf(False)
         okc2, err2 = _restart()
         if okc2:
-            return False, ("FTPS не включился (%s); FTP работает без TLS"
-                           % tls_err if tls_err else
-                           "FTPS не включился; FTP работает без TLS")
+            return True, ("FTPS не включился (%s); FTP работает без TLS"
+                          % tls_err if tls_err else
+                          "FTPS не включился; FTP работает без TLS")
         return False, err2
     return False, err
 
@@ -360,7 +364,10 @@ def save_account(body):
         except Exception:  # noqa: BLE001
             pass
         return False, "не применено: %s" % err
-    return True, ("аккаунт %s сохранён" % login)
+    msg = "аккаунт %s сохранён" % login
+    if err:
+        msg += "; " + err
+    return True, msg
 
 
 def delete_account(acc_id):
@@ -377,7 +384,10 @@ def delete_account(acc_id):
         except Exception:  # noqa: BLE001
             pass
         return False, "не применено: %s" % err
-    return True, "аккаунт %s удалён" % acc.get("login")
+    msg = "аккаунт %s удалён" % acc.get("login")
+    if err:
+        msg += "; " + err
+    return True, msg
 
 
 def open_ports():

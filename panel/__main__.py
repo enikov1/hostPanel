@@ -168,6 +168,16 @@ def main():
     except Exception as e:  # noqa: BLE001
         utils.log("panelcert: %s" % e)
 
+    # HTTPS-заглушка для голого IP и неизвестных Host: без default_server
+    # на 443 такой запрос попадал в первый SSL-сайт.
+    try:
+        from .core import templates as _tpl
+        ok, terr = _tpl.ensure_default_placeholder()
+        if not ok:
+            utils.log("заглушка IP: %s" % terr)
+    except Exception as e:  # noqa: BLE001
+        utils.log("заглушка IP: %s" % e)
+
     from .server import Handler
     from http.server import ThreadingHTTPServer
     from .api import router as _router

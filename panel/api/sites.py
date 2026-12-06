@@ -736,11 +736,18 @@ def update_site(handler, body):
         return err("недопустимый веб-сервер")
     if new_ws == "nginx+php":  # старый идентификатор из старых сборок
         new_ws = "nginx"
+    old_php = str(site.get("php") or "")
     new_php = str(body.get("php", site.get("php")) or "")
     if new_php and not _re.match(r"^[0-9]+[.][0-9]+$", new_php):
         return err("недопустимая версия PHP")
+    php_saved = str(site.get("php_saved") or "")
     if new_ws in ("static", "nginx+node"):
+        # не теряем выбранную версию PHP: при возврате на PHP-режим
+        # она снова станет активной
+        php_saved = new_php or old_php or php_saved
         new_php = ""
+    elif not new_php:
+        new_php = php_saved or old_php
     mods = body.get("php_modules", site.get("php_modules") or [])
     if not isinstance(mods, list):
         return err("некорректный список PHP-модулей")
@@ -793,6 +800,8 @@ def update_site(handler, body):
     # --- применяем проверенные значения ---
     site["webserver"] = new_ws
     site["php"] = new_php
+    if php_saved:
+        site["php_saved"] = php_saved
     site["php_modules"] = clean_mods
     if fpm:
         site["fpm"] = fpm

@@ -24,59 +24,67 @@ class _Flock:
     """Эксклюзивная межпроцессная блокировка на файл <home>/state.lock:
     панель и cron-процессы (--cron-backup, --ssl-renew) пишут state.json
     из разных процессов — без flock последний писавший затирает чужие
-    изменения. Используется как менеджер контекста."""
+    изменения.
+
+    Реентерабельность считается отдельно для каждого пути под общим
+    RLock.  Так исключены гонки словаря _held и утечка fd, из-за которой
+    один поток мог навсегда оставить state.lock захваченным, а cron-
+    процессы — висеть в flock.
+    """
+
+    _guard = threading.RLock()
+    _states = {}  # path -> {"fd": int|None, "depth": int}
 
     def __init__(self, home):
         self.path = os.path.join(home, "state.lock")
-        self.fd = None
-        self._nested = False
-
-    _held = {}  # path -> [fd, depth] (реентерабельность в процессе)
+        self._active = False
 
     def __enter__(self):
         if fcntl is None:
             return self
-        held = _Flock._held.get(self.path)
-        if held:
-            held[1] += 1
-            self.fd = None  # вложенный вход: ничего не открываем/не ждём
-            self._nested = True
-            return self
+        _Flock._guard.acquire()
         try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            _Flock._held[self.path] = [fd, 1]
+            st = _Flock._states.setdefault(
+                self.path, {"fd": None, "depth": 0})
+            if st["depth"] == 0:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                fd = os.open(self.path,
+                             os.O_WRONLY | os.O_CREAT |
+                             getattr(os, "O_CLOEXEC", 0), 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                except OSError:
+                    os.close(fd)
+                    raise
+                st["fd"] = fd
+            st["depth"] += 1
+            self._active = True
         except OSError:
-            self.fd = None
+            # не роняем сохранение состояния из-за недоступного lock-файла
+            self._active = False
+            _Flock._states.pop(self.path, None)
+            _Flock._guard.release()
         return self
 
     def __exit__(self, *exc):
-        held = _Flock._held.get(self.path)
-        if self._nested:
-            # вложенный вход тоже обязан уменьшить depth, иначе lock
-            # остаётся захваченным навсегда
-            self._nested = False
-            if held:
-                held[1] -= 1
-                if held[1] <= 0:
-                    try:
-                        fcntl.flock(held[0], fcntl.LOCK_UN)
-                        os.close(held[0])
-                    except OSError:
-                        pass
-                    _Flock._held.pop(self.path, None)
+        if not self._active:
             return False
-        if self.fd is not None and held:
-            held[1] -= 1
-            if held[1] <= 0:  # вложенность исчерпана — реально отпускаем
-                try:
-                    fcntl.flock(held[0], fcntl.LOCK_UN)
-                    os.close(held[0])
-                except OSError:
-                    pass
-                _Flock._held.pop(self.path, None)
-        self.fd = None
+        self._active = False
+        try:
+            st = _Flock._states.get(self.path)
+            if not st:
+                return False
+            st["depth"] -= 1
+            if st["depth"] <= 0:
+                fd = st.get("fd")
+                _Flock._states.pop(self.path, None)
+                if fd is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    finally:
+                        os.close(fd)
+        finally:
+            _Flock._guard.release()
         return False
 
 

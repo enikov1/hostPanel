@@ -32,14 +32,24 @@ def unit_name(domain):
 
 
 def bin_path(version):
+    """Путь к Node.js нужной версии или None, если её нет.
+
+    Раньше при отсутствии node20/node22 молча брался системный node —
+    сайт с «версией 20» на деле работал на 18.  Лучше явная ошибка.
+    """
     if CTX.demo:
         return "/usr/bin/node"
-    for c in ("node" + version, "node"):
+    for c in ("node" + version,):
         if have(c):
             return shutil.which(c)
     for d in glob.glob("/usr/local/n/versions/node/%s*/bin/node" % version):
         return d
-    return shutil.which("node") or "/usr/bin/node"
+    sys_node = shutil.which("node")
+    if sys_node and version:
+        code, out, _ = run([sys_node, "-v"], timeout=5)
+        if code == 0 and out.strip().lstrip("v").split(".")[0] == version:
+            return sys_node
+    return None
 
 
 def apply(site, action="restart"):
@@ -65,8 +75,15 @@ def apply(site, action="restart"):
         return False, "некорректная папка сайта"
     if not os.path.isabs(cwd):
         cwd = os.path.join(CTX.home, cwd)
+    node_bin = bin_path(node.get("version", "20"))
+    if not node_bin and action in ("stop", "disable"):
+        # для остановки бинарник не нужен — важно лишь погасить юнит
+        node_bin = "/usr/bin/node"
+    if not node_bin:
+        return False, ("Node.js %s не установлен — выберите установленную "
+                       "версию" % node.get("version", "20"))
     conf = NODE_UNIT_TPL.format(domain=site["domain"], cwd=cwd,
-                                node_bin=bin_path(node.get("version", "20")),
+                                node_bin=node_bin,
                                 script=script, port=port)
     if not CTX.demo:
         path = "/etc/systemd/system/%s.service" % unit

@@ -3,6 +3,7 @@
 import datetime as dt
 import mimetypes
 import os
+from pathlib import Path
 try:
     import pwd            # Linux: имена владельцев файлов
 except ImportError:       # демо на другой ОС — владелец остаётся числом
@@ -14,7 +15,7 @@ import zipfile
 
 from .. import config
 from .. import utils
-from ..context import CTX, fm_allowed
+from ..context import CTX, fm_allowed, run
 
 TEXT_EXT = (".txt", ".log", ".conf", ".json", ".yaml", ".yml", ".xml",
             ".html", ".htm", ".css", ".js", ".php", ".py", ".sh", ".sql",
@@ -83,19 +84,54 @@ def list_dir(path):
     return {"path": full, "parent": parent, "items": items}, ""
 
 
-def mkdir(path):
+def _www_path(raw):
+    """Путь внутри /var/www (после resolve) или None.
+
+    is_relative_to + проверка частей исключают ../ и выход за корень.
+    """
+    if CTX.demo:
+        return None
     try:
-        os.makedirs(path, exist_ok=True)
+        root = Path(config.WWW_ROOT).resolve()
+        p = Path(raw).resolve()
+        if not p.is_relative_to(root):
+            return None
+        if ".." in p.relative_to(root).parts:
+            return None
+        if not fm_allowed(str(p)):
+            return None
+        return p
+    except (OSError, ValueError):
+        return None
+
+
+def _fix_owner(raw):
+    p = _www_path(raw)
+    if p is not None:
+        run(["chown", "-R", "www-data:www-data", str(p)],
+            as_root=True, timeout=60)
+
+
+def mkdir(path):
+    p = Path(path).resolve()
+    if not fm_allowed(str(p)):
+        return False, "путь недоступен"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        _fix_owner(str(p))
         return True, ""
     except OSError as e:
         return False, str(e)
 
 
 def save(path, content):
+    p = Path(path).resolve()
+    if not fm_allowed(str(p)):
+        return False, "путь недоступен"
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        _fix_owner(str(p))
         return True, ""
     except OSError as e:
         return False, str(e)
@@ -329,12 +365,12 @@ def upload(dest_dir, filename, data):
     fname = os.path.basename(filename.replace("\\", "/"))
     if not fname or fname in (".", ".."):
         return False, "некорректное имя файла"
-    dest = os.path.join(dest_dir, fname)
-    if not fm_allowed(dest):
+    dest = (Path(dest_dir) / fname).resolve()
+    if not fm_allowed(str(dest)):
         return False, "путь недоступен"
     try:
-        with open(dest, "wb") as f:
-            f.write(data)
+        dest.write_bytes(data)
+        _fix_owner(str(dest))
         return True, fname
     except OSError as e:
         return False, str(e)

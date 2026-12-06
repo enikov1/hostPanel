@@ -11,6 +11,7 @@ import UiIcon from '../components/UiIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import PwField from '../components/PwField.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
+import UiCheckbox from '../components/ui/UiCheckbox.vue';
 
 const loaded = ref(false);
 const data = ref<any | null>(null);

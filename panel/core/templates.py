@@ -533,7 +533,12 @@ def _write_site_configs_impl(site, old_domain=None):
                 "    # HostPanel: защита от hotlink\n"
                 "    location ~* \\.(?:jpe?g|png|gif|webp|svg|ico|css|js|"
                 "woff2?|ttf|eot)$ {\n"
-                "        valid_referers none blocked server_names;\n"
+                "        valid_referers none blocked server_names\n"
+                "            *.google.com *.google.ru *.googleusercontent.com\n"
+                "            *.yandex.ru *.yandex.com *.yandex.net\n"
+                "            *.bing.com *.msn.com *.mail.ru *.rambler.ru\n"
+                "            *.duckduckgo.com *.yahoo.com *.baidu.com\n"
+                "            *.petalsearch.com;\n"
                 "        if ($invalid_referer) { return 403; }\n"
                 "    }")
         if extra_blocks:
@@ -712,6 +717,71 @@ def webserver_reload():
         code, out, _ = run(["systemctl", "is-active", s], timeout=10)
         if code == 0 and out.strip() == "active":
             run(["systemctl", "reload", s], timeout=30, as_root=True)
+
+
+def ensure_default_placeholder():
+    """Заглушка для голого IP: HTTP и HTTPS с сертификатом панели.
+
+    Без default_server на 443 запрос с неизвестным Host попадал в первый
+    SSL-vhost (чужой сайт).  Панель обновляет этот конфиг при старте.
+    """
+    if CTX.demo:
+        return True, ""
+    site_dir = config.DEFAULT_SITE_DIR
+    try:
+        os.makedirs(site_dir, exist_ok=True)
+        ph = os.path.join(site_dir, "placeholder.html")
+        if not os.path.isfile(ph):
+            with open(ph, "w", encoding="utf-8") as f:
+                f.write(config.DEFAULT_PLACEHOLDER_HTML)
+    except OSError as e:
+        return False, str(e)
+    cert = os.path.join(CTX.home, "certs", "panel", "panel.crt")
+    key = os.path.join(CTX.home, "certs", "panel", "panel.key")
+    tls = ""
+    if os.path.isfile(cert) and os.path.isfile(key):
+        tls = ("    listen 443 ssl default_server;\n"
+               "    ssl_certificate %s;\n"
+               "    ssl_certificate_key %s;\n"
+               "    ssl_protocols TLSv1.2 TLSv1.3;\n" % (cert, key))
+    content = (
+        "# HostPanel: заглушка для голого IP-адреса (404 + noindex).\n"
+        "server {\n"
+        "    listen 80 default_server;\n"
+        "    listen [::]:80 default_server;\n"
+        "%s"
+        "    server_name _;\n"
+        "    add_header X-Robots-Tag \"noindex, nofollow\" always;\n"
+        "    error_page 404 /placeholder.html;\n"
+        "    location = /placeholder.html {\n"
+        "        internal;\n"
+        "        root %s;\n"
+        "    }\n"
+        "    location / { return 404; }\n"
+        "}\n" % (tls, site_dir))
+    path = "/etc/nginx/sites-available/default"
+    try:
+        old = ""
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = f.read()
+        except OSError:
+            old = ""
+        if old == content:
+            return True, ""
+        tmp = path + ".hp-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+        code, out, err = run(["nginx", "-t"], timeout=30)
+        if code != 0:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(old)
+            return False, "nginx -t: %s" % ((err or out or "?")[:300])
+        run(["systemctl", "reload", "nginx"], as_root=True, timeout=30)
+        return True, ""
+    except OSError as e:
+        return False, str(e)
 
 
 def remove_site_configs(site, domain=None):

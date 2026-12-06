@@ -305,33 +305,51 @@ def install(site_domain, protect=True, password=""):
             run(["find", pma_dir, "-type", "d", "-exec", "chmod", "750",
                  "{}", "+"], as_root=True)
             _ensure_php_modules(site)
-            prot_err = ""
-            cfg_ok = True
+            # apps.pma должен существовать ДО генерации конфига nginx:
+            # иначе location /pma/ (и basic-auth) не попадёт в vhost,
+            # а phpMyAdmin останется открыт через общий PHP-локейшн.
+            with STATE_LOCK:
+                site.setdefault("apps", {})["pma"] = {
+                    "protected": bool(protect), "user": "pma",
+                    "password": pw, "version": PMA_VERSION,
+                    "config_v": 3, "ts": utils.now_str()}
+                CTX.store.save()
             if protect:
                 prot_err = _write_protection(site, pw)
                 if prot_err:
-                    cfg_ok = False
-                    _task_log("предупреждение: %s" % prot_err)
+                    with STATE_LOCK:
+                        (site.get("apps") or {}).pop("pma", None)
+                        CTX.store.save()
+                    CTX.store.notify(
+                        "phpMyAdmin не установлен: %s" % prot_err, "error")
+                    _task_log("ОШИБКА: %s" % prot_err)
+                    return
             else:
                 # без basic-auth конфиг всё равно нужно перегенерировать:
                 # nginx должен получить location ^~ /pma/
                 from . import templates
                 cfg_ok, cerr = templates.write_site_configs(site)
                 if not cfg_ok:
-                    _task_log("предупреждение: конфиг не применён: %s" % cerr)
+                    with STATE_LOCK:
+                        (site.get("apps") or {}).pop("pma", None)
+                        CTX.store.save()
+                    _task_log("ОШИБКА: конфиг не применён: %s" % cerr)
+                    CTX.store.notify(
+                        "phpMyAdmin не установлен: конфиг не применён: %s"
+                        % cerr, "error")
+                    return
             with STATE_LOCK:
                 site.setdefault("apps", {})["pma"] = {
-                    "protected": protect and not prot_err,
-                    "user": "pma", "password": pw,
-                    "version": PMA_VERSION, "config_v": 4 if cfg_ok else 3,
-                    "ts": utils.now_str()}
+                    "protected": bool(protect), "user": "pma",
+                    "password": pw, "version": PMA_VERSION,
+                    "config_v": 4, "ts": utils.now_str()}
                 CTX.store.save()
             ssl = (site.get("ssl") or {}).get("kind", "none")
             url = "%s://%s/pma/" % ("https" if ssl != "none" else "http",
                                     site["domain"])
             _task_log("готово: %s" % url)
             msg = "phpMyAdmin установлен: %s" % url
-            if protect and not prot_err:
+            if protect:
                 msg += " (закрыт паролем — доступы в разделе ПО)"
             CTX.store.notify(msg, "ok")
             success = True

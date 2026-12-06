@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /* ============ Вкладка «Node.js» карточки сайта ============ */
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
 import UiIcon from '../../components/UiIcon.vue';
@@ -8,6 +8,23 @@ import AppModal from '../../components/AppModal.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
 import { siteState } from './siteShared';
+
+/* Устанавливаем только реально доступные версии Node.js: иначе сайт
+   «на 20» молча работал на системном 18. */
+const nodeVersions = ref<string[]>([]);
+const nodeDefault = ref('');
+onMounted(async () => {
+  try {
+    const d = await api('/api/nodejs');
+    const vs = (d.versions || []).map((v: any) => String(v));
+    if (vs.length) nodeVersions.value = vs;
+    nodeDefault.value = String(d.default || '');
+    const fn = siteState.f_node;
+    if (vs.length && fn && !vs.includes(String(fn.version))) {
+      fn.version = nodeDefault.value || vs[0];
+    }
+  } catch (e) { /* оставляем текущее значение */ }
+});
 
 /* действия над приложением: restart | npm */
 const nodeBusy = ref('');
@@ -56,7 +73,11 @@ async function nodeLogsDlg(): Promise<void> {
         <div class="field" style="flex:1">
           <label>Версия</label>
           <UiSelect v-model="siteState.f_node.version"
-                    :options="['18', '20', '22'].map(v => ({ value: v, label: v }))" />
+                    :options="nodeVersions.map(v => ({ value: v, label: v }))" />
+          <div class="faint" style="font-size:11.5px;margin-top:4px">
+            {{ nodeVersions.length ? 'Установлены: ' + nodeVersions.join(', ')
+               : 'Версии Node.js не найдены' }}
+          </div>
         </div>
         <div class="field" style="flex:1">
           <label>Порт</label>

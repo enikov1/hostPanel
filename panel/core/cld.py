@@ -145,10 +145,18 @@ def _worker(site, db_name, db_user, db_password, admin_token):
 
         _log("Запускаю установку Omro (PANEL_MODE=1) — это займёт несколько минут…")
         env = dict(os.environ)
-        # systemd-служба панели может запускаться без HOME — он нужен
-        # composer и другим инструментам установщика
-        env.setdefault("HOME", "/root")
+        # systemd-служба панели запускается с ProtectHome=yes: /root
+        # недоступен, и composer падал на создании /root/.config/composer.
+        # Даём установщику отдельный записываемый HOME внутри tmp.
+        inst_home = os.path.join(tmp_real, "home")
+        for sub in (".config", ".composer", ".npm", ".cache"):
+            os.makedirs(os.path.join(inst_home, sub), exist_ok=True)
         env.update({
+            "HOME": inst_home,
+            "XDG_CONFIG_HOME": os.path.join(inst_home, ".config"),
+            "XDG_CACHE_HOME": os.path.join(inst_home, ".cache"),
+            "COMPOSER_HOME": os.path.join(inst_home, ".composer"),
+            "npm_config_cache": os.path.join(inst_home, ".npm"),
             "PANEL_MODE": "1", "DEBIAN_FRONTEND": "noninteractive",
             "APP_DIR": docroot, "DOMAIN": domain,
             "DB_NAME": db_name, "DB_USER": db_user,

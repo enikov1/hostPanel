@@ -123,7 +123,8 @@ def _parse_access_lines(lines, filtr=None, site=None):
     """Разбирает строки combined-лога -> агрегаты (с необязательным фильтром)."""
     st = {"requests": 0, "bytes": 0, "codes": {}, "urls": {}, "ips": {},
           "daily": {}, "bots": 0, "methods": {}, "refs": {}, "hours": {},
-          "uas": {}, "ip_bots": {}, "paths": {}, "query_keys": {},
+          "uas": {}, "ip_bots": {}, "ip_bot_counts": {}, "paths": {},
+          "query_keys": {},
           "blocked": {}, "blocked_ips": {}, "blocked_samples": [],
           "bot_stats": {}}
     for line in lines:
@@ -159,6 +160,7 @@ def _parse_access_lines(lines, filtr=None, site=None):
         bname = bots.bot_name(ua)
         if bname:
             st["ip_bots"][ip] = bname
+            st["ip_bot_counts"][ip] = st["ip_bot_counts"].get(ip, 0) + 1
         reason = _block_reason(code, url, ua, ip, site)
         if reason:
             st["blocked"][reason] = st["blocked"].get(reason, 0) + 1
@@ -270,6 +272,9 @@ def _merge_stats(dst, src):
                     dst[key].get(k, 0) + v
     for k, v in src.get("ip_bots", {}).items():
         dst.setdefault("ip_bots", {})[k] = v
+    for k, v in src.get("ip_bot_counts", {}).items():
+        dst.setdefault("ip_bot_counts", {})[k] = \
+            dst["ip_bot_counts"].get(k, 0) + int(v or 0)
     for name, src_bot in src.get("bot_stats", {}).items():
         if not isinstance(src_bot, dict):
             continue
@@ -294,9 +299,9 @@ def _merge_stats(dst, src):
 def _empty_agg():
     return {"requests": 0, "bytes": 0, "bots": 0, "codes": {}, "urls": {},
             "ips": {}, "daily": {}, "methods": {}, "refs": {}, "hours": {},
-            "uas": {}, "ip_bots": {}, "paths": {}, "query_keys": {},
-            "blocked": {}, "blocked_ips": {}, "blocked_samples": [],
-            "bot_stats": {}}
+            "uas": {}, "ip_bots": {}, "ip_bot_counts": {}, "paths": {},
+            "query_keys": {}, "blocked": {}, "blocked_ips": {},
+            "blocked_samples": [], "bot_stats": {}}
 
 
 def _stats_payload(agg, days, filtered=False):
@@ -313,7 +318,10 @@ def _stats_payload(agg, days, filtered=False):
     for ip, _count in top_ips:
         info = geo.decorate(ip)
         bot = agg.get("ip_bots", {}).get(ip, "")
-        if bot:
+        # помечаем IP роботом только если ВСЕ его запросы были от этого
+        # робота: иначе один заход Googlebot «красил» обычного посетителя
+        if bot and agg.get("ip_bot_counts", {}).get(ip, 0) == \
+                agg.get("ips", {}).get(ip, 0):
             info["bot"] = bot
         ip_info[ip] = info
     top_bots = []
@@ -497,7 +505,12 @@ def _line_matches(line, kind, f):
     if kind == "access":
         m = ACCESS_RE.match(line)
         if not m:
-            return True
+            # битые/бинарные строки (HTTP/2 preface и т.п.) не должны
+            # проходить структурированные фильтры по IP/коду/дате/URL
+            structured = any(f.get(k) for k in
+                             ("ip", "code", "url", "since", "until",
+                              "errors_only"))
+            return not structured
         ip, tstr, _meth, url, code, _size, _ref, ua = m.groups()
         return _match_filter(f, ip, code, url, tstr, ua)
     if f.get("errors_only") and "[error]" not in line and "error" not in line:

@@ -381,7 +381,10 @@ def site_section(site, sec=None):
     rps = int(sec.get("rate_limit") or 0)
     if rps > 0:
         burst = int(sec.get("rate_burst") or 20)
-        blocks.append("    limit_req zone=hp_rl_%s burst=%d nodelay;\n"
+        # nginx по умолчанию отдаёт 503 — для лимита нужен честный 429,
+        # иначе всплеск выглядит как падение сервера и портит статистику
+        blocks.append("    limit_req_status 429;\n"
+                      "    limit_req zone=hp_rl_%s burst=%d nodelay;\n"
                       "    # ограничение %d запросов/сек" %
                       (_key(site["domain"]), burst, rps))
     if not blocks:

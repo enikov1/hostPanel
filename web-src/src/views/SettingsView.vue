@@ -7,7 +7,7 @@ import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
 import { esc } from '../lib/format';
 import { me, session } from '../stores';
-import { applyTheme, themeState } from '../lib/theme';
+import { applyTheme, currentTheme, themeState } from '../lib/theme';
 import { copyText } from '../lib/clipboard';
 import { beginPanelUpdate } from '../lib/updateState';
 import UiIcon from '../components/UiIcon.vue';
@@ -148,7 +148,7 @@ async function load(): Promise<void> {
     return;
   }
   const s = d.settings;
-  settings.theme = themeState.value === 'dark' ? 'dark' : 'light';
+  settings.theme = currentTheme() === 'dark' ? 'dark' : 'light';
   settings.backup_retention = Number(s.backup_retention);
   settings.panel_port = Number(s.panel_port);
   settings.health_interval = Number(s.health_interval) || 60;
@@ -451,7 +451,7 @@ let pcTimer: ReturnType<typeof setTimeout> | null = null;
 // значение, иначе сохранение настроек вернёт старую тему
 watch(themeState, (t) => {
   settings.theme = t === 'dark' ? 'dark' : 'light';
-});
+}, { immediate: true });
 
 async function pcLoad(silent = false): Promise<void> {
   if (!silent) pcBusy.value = true;
