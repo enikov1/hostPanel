@@ -217,7 +217,7 @@ if command -v nginx >/dev/null 2>&1; then
         cat > /etc/nginx/conf.d/hostpanel-acme.conf <<EOF
 # HostPanel: ACME HTTP-01 для IP-сертификата панели.
 server {
-    listen 80;
+    listen $IPADDR:80;
     server_name $IPADDR;
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/hostpanel-acme;

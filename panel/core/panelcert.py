@@ -289,10 +289,14 @@ def ensure_certbot(log=_log):
 
 # ----------------------------------------------------------------- nginx --
 def _acme_vhost(ip):
+    # Важно: listen именно <IP>:80, а не 80. Сайт часто слушает
+    # <IP>:80 со своим server_name и редиректом на HTTPS; wildcard-
+    # vhost в этот listen-сокет не попадает, и LE получает 404.
+    listen = ("[%s]:80" % ip) if ":" in ip else ("%s:80" % ip)
     return """# HostPanel: ACME HTTP-01 для IP-сертификата панели.
 # Файл управляется панелью (Настройки → Безопасность → HTTPS панели).
 server {
-    listen 80;
+    listen %s;
     server_name %s;
     location ^~ /.well-known/acme-challenge/ {
         root %s;
@@ -300,7 +304,7 @@ server {
     }
     location / { return 404; }
 }
-""" % (ip, webroot())
+""" % (listen, ip, webroot())
 
 
 def ensure_acme_vhost(ip, log=_log):
