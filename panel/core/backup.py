@@ -120,9 +120,13 @@ def save_db_backup_cfg(engine, name, cfg):
 def history(sites=None, dbs=None, limit=20):
     out = []
     for b in CTX.store.data.get("backups", []):
-        if sites is not None and b.get("sites") != sites:
+        # сайт/БД показывают только свои копии, а не общие или чужие,
+        # внутри которых они просто оказались
+        if sites is not None and (b.get("scope") != "site" or
+                                  b.get("sites") != sites):
             continue
-        if dbs is not None and b.get("dbs") != dbs:
+        if dbs is not None and (b.get("scope") != "db" or
+                                b.get("dbs") != dbs):
             continue
         out.append(b)
     return out[:limit]
@@ -144,11 +148,13 @@ def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
     # друга (retention потом могла удалить файл живого бэкапа)
     path = os.path.join(bdir, "backup-%s.tar.gz" % bid)
     # Домен и docroot приходят из state, но проверяем ещё раз: они
-    # участвуют в путях архива.
-    sites = [s for s in store.data["sites"]
-             if (not site_ids or s["id"] in site_ids)
-             and utils.valid_domain(s.get("domain") or "")]
+    # участвуют в путях архива. Для копии базы сайты не упаковываем:
+    # иначе «бэкап одной БД» незаметно включает все сайты.
     from . import db as db_mod
+    sites = [] if db_names else [
+        s for s in store.data["sites"]
+        if (not site_ids or s["id"] in site_ids)
+        and utils.valid_domain(s.get("domain") or "")]
     parsed_dbs = []
     for item in (db_names or []):
         eng, _, nm = str(item).partition(":")
@@ -169,6 +175,25 @@ def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
         if parsed_dbs:
             mysql_dbs = [nm for eng, nm in parsed_dbs if eng == "mysql"]
             pg_dbs = [nm for eng, nm in parsed_dbs if eng == "pg"]
+        elif with_db and site_ids:
+            # Копия сайта: только его база, а не все базы сервера.
+            linked = []
+            seen = set()
+            for s in sites:
+                rec = next((d for d in store.data.get("dbs", [])
+                            if d.get("id") == s.get("db_id")), None)
+                if not rec:
+                    continue
+                eng = (rec.get("engine") or "mysql").lower()
+                nm = rec.get("name") or ""
+                if eng not in ("mysql", "pg") or not nm:
+                    continue
+                if not db_mod.valid_name(nm, eng) or (eng, nm) in seen:
+                    continue
+                seen.add((eng, nm))
+                linked.append((eng, nm))
+            mysql_dbs = [nm for eng, nm in linked if eng == "mysql"]
+            pg_dbs = [nm for eng, nm in linked if eng == "pg"]
         elif with_db:
             mysql_dbs = [d["name"] for d in db_mod.list_dbs("mysql")]
             pg_dbs = [d["name"] for d in db_mod.list_dbs("pg")]
