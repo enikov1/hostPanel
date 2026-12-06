@@ -2,6 +2,7 @@
 """API: сайты — создание (включая поддомены), отключение, обслуживание,
 фильтры безопасности, статистика, логи, нагрузка, конфиги."""
 import copy
+import datetime as dt
 import io
 import os
 import re
@@ -1323,6 +1324,22 @@ def site_stats_api(handler, qs, sid):
         filtr["errors_only"] = True
     if qs.get("bots_only", ["0"])[0] in ("1", "true"):
         filtr["bots_only"] = True
+    bot = (qs.get("bot", [""])[0] or "").strip()
+    if bot:
+        filtr["bot"] = bot[:80]
+    raw_period = (qs.get("period", [""])[0] or "").strip().lower()
+    if raw_period:
+        if raw_period == "all":
+            days = 90
+        elif raw_period == "today":
+            days = 1
+            filtr["since"] = dt.date.today().isoformat()
+        elif raw_period in ("7", "14", "30", "90"):
+            days = int(raw_period)
+            filtr["since"] = (dt.date.today() - dt.timedelta(
+                days=days - 1)).isoformat()
+        else:
+            return err("некорректный период", 400)
     if filtr.get("code") and not str(filtr["code"]).isdigit():
         return err("некорректный код статуса")
     return ok(stats=stats.site_stats(site, days,
@@ -1871,6 +1888,12 @@ def save_security(handler, body):
     okc, errc = security.apply_security(site)
     if not okc:
         return err("фильтры не применены: %s" % errc, 500)
+    # причины блокировок в статистике зависят от правил — сбрасываем
+    # накопленный агрегат, чтобы следующий отчёт пересчитался
+    try:
+        CTX.store.data.setdefault("stats", {}).pop(site.get("domain"), None)
+    except Exception:  # noqa: BLE001
+        pass
     return done("фильтры доступа %s обновлены" % site["domain"])
 
 

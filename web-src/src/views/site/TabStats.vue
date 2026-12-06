@@ -3,7 +3,7 @@
    Фильтры (период, код, IP, URL, только ошибки/боты), графики
    запросов/трафика и почасовой активности, коды статусов,
    топ страниц / IP / ботов / источников / User-Agent. */
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from '../../api/client';
 import { drawLine, cssVar } from '../../lib/charts';
 import { fmtSize } from '../../lib/format';
@@ -21,14 +21,32 @@ const cv = ref<HTMLCanvasElement | null>(null);
 const cvHours = ref<HTMLCanvasElement | null>(null);
 
 /* ---------- фильтры ---------- */
-const fDays = ref(14);
+const fPeriod = ref('14');
 const fCode = ref('');
 const fIp = ref('');
 const fUrl = ref('');
 const fErrors = ref(false);
 const fBots = ref(false);
+const fBot = ref('');
+const knownBots = ref<string[]>([]);
 const filterActive = ref(false);
 let applyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const periodLabel = computed(() => {
+  if (fPeriod.value === 'today') return 'сегодня';
+  if (fPeriod.value === 'all') return 'всё время';
+  return fPeriod.value + ' дн.';
+});
+const blockedTotal = computed(() => Number(st.value?.blocked_total || 0));
+const searchBots = computed(() => Number(st.value?.search_bot_requests || 0));
+const botOptions = computed(() => ([
+  { value: '', label: 'все роботы' },
+  ...knownBots.value.map((name) => ({ value: name, label: name })),
+]));
+
+function codesText(codes: any[] | undefined): string {
+  return (codes || []).map((c) => c[0] + '×' + c[1]).join(' · ');
+}
 
 function codeClass(code: string): string {
   if (code.startsWith('2')) return 'ok';
@@ -63,18 +81,24 @@ async function load(): Promise<void> {
   err.value = '';
   try {
     const q = new URLSearchParams();
-    q.set('days', String(fDays.value));
+    q.set('period', fPeriod.value);
+    q.set('days', fPeriod.value === 'all' ? '90' :
+      (fPeriod.value === 'today' ? '1' : fPeriod.value));
     if (fCode.value) q.set('code', fCode.value);
     if (fIp.value.trim()) q.set('ip', fIp.value.trim());
     if (fUrl.value.trim()) q.set('url', fUrl.value.trim());
     if (fErrors.value) q.set('errors_only', '1');
     if (fBots.value) q.set('bots_only', '1');
+    if (fBot.value) q.set('bot', fBot.value);
     filterActive.value =
       !!(fCode.value || fIp.value.trim() || fUrl.value.trim() ||
-         fErrors.value || fBots.value);
+         fErrors.value || fBots.value || fBot.value);
     const d = await api('/api/site/' + s.id + '/stats?' + q.toString());
     if (gen !== statsGen) return; // устаревший ответ при быстром переключении
     st.value = d.stats;
+    if (!fBot.value) {
+      knownBots.value = (d.stats?.top_bots || []).map((b: any) => b.name);
+    }
     loading.value = false;   // сначала рендерим canvas, потом рисуем
     await nextTick(draw);
   } catch (e: any) {
@@ -92,6 +116,7 @@ function resetFilters(): void {
   fUrl.value = '';
   fErrors.value = false;
   fBots.value = false;
+  fBot.value = '';
   applyFilters();
 }
 
@@ -101,8 +126,13 @@ function debouncedApply(): void {
   applyTimer = setTimeout(applyFilters, 700);
 }
 
-function setDays(n: number): void {
-  fDays.value = n;
+function setPeriod(p: string): void {
+  fPeriod.value = p;
+  applyFilters();
+}
+
+function filterByBot(name: string): void {
+  fBot.value = fBot.value === name ? '' : name;
   applyFilters();
 }
 
@@ -152,9 +182,13 @@ onBeforeUnmount(() => {
       <div class="card" style="margin:0 0 12px">
         <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
           <span class="muted" style="font-size:12.5px">Период:</span>
-          <button v-for="n in [7, 14, 30, 90]" :key="n" class="btn sm"
-                  :class="fDays === n ? 'primary' : ''"
-                  @click="setDays(n)">{{ n }} дн.</button>
+          <button class="btn sm" :class="fPeriod === 'today' ? 'primary' : ''"
+                  @click="setPeriod('today')">Сегодня</button>
+          <button v-for="n in ['7', '14', '30', '90']" :key="n" class="btn sm"
+                  :class="fPeriod === n ? 'primary' : ''"
+                  @click="setPeriod(n)">{{ n }} дн.</button>
+          <button class="btn sm" :class="fPeriod === 'all' ? 'primary' : ''"
+                  @click="setPeriod('all')">Всё время</button>
           <span style="width:1px;height:22px;background:var(--border)"></span>
           <UiSelect v-model="fCode" @change="applyFilters()"
                     :options="[{ value: '', label: 'любой код' },
@@ -174,6 +208,8 @@ onBeforeUnmount(() => {
           <UiCheckbox v-model="fBots" @update:model-value="applyFilters()">
             только боты
           </UiCheckbox>
+          <UiSelect v-if="knownBots.length" v-model="fBot"
+                    :options="botOptions" @change="applyFilters()" />
           <button class="btn sm" @click="applyFilters()">
             <UiIcon name="refresh" :size="13" /> Применить
           </button>
@@ -181,10 +217,10 @@ onBeforeUnmount(() => {
             <UiIcon name="x" :size="13" /> Сбросить
           </button>
         </div>
-        <div v-if="filterActive" class="faint"
-             style="font-size:11.5px;margin-top:6px">
-          Фильтр активен — статистика считается по хвосту журнала (до 20 МБ),
-          без фильтра показываются данные за всё время наблюдения.
+        <div class="faint" style="font-size:11.5px;margin-top:6px">
+          Период: <b>{{ periodLabel }}</b>. Статистика считается по access-логу;
+          при фильтрах — по хвосту журнала до 20 МБ.
+          <template v-if="filterActive"> Фильтр активен.</template>
         </div>
       </div>
 
@@ -218,6 +254,14 @@ onBeforeUnmount(() => {
                   :val="st.requests ? Math.round(err4xx() + err5xx() != 0
                     ? (err4xx() + err5xx()) * 100 / st.requests : 0) + '%' : '0%'"
                   label="Доля ошибок" />
+        <StatCard ic="shield" cls="c4"
+                  :val="blockedTotal.toLocaleString('ru-RU')"
+                  :label="'Заблокировано/отклонено' +
+                    (st.requests ? ' · ' +
+                      Math.round(blockedTotal * 100 / st.requests) + '%' : '')" />
+        <StatCard ic="activity" cls="c3"
+                  :val="searchBots.toLocaleString('ru-RU')"
+                  label="Запросов поисковых роботов" />
       </div>
 
       <!-- графики -->
@@ -259,6 +303,126 @@ onBeforeUnmount(() => {
         <div v-else class="empty">нет данных</div>
       </div>
 
+      <!-- поисковые роботы -->
+      <div v-if="st.top_bots && st.top_bots.length" class="card"
+           style="margin:0 0 12px;padding:6px 10px">
+        <div class="card-h" style="padding:8px 4px 4px">
+          <span class="card-t">Поисковые роботы и известные боты</span>
+          <span class="faint" style="margin-left:auto;font-size:11.5px">
+            запросов: {{ searchBots.toLocaleString('ru-RU') }}
+          </span>
+        </div>
+        <div class="twrap">
+          <table>
+            <thead><tr><th>Бот</th><th>Запросов</th><th>Коды</th>
+              <th>Последний запрос</th><th>Блокировок</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="b in st.top_bots" :key="b.name">
+                <td>
+                  <b>{{ b.name }}</b>
+                  <span class="pill" :class="b.search ? 'info' : 'gray'"
+                        style="margin-left:6px">{{ b.search ? 'поиск' : 'бот' }}</span>
+                </td>
+                <td>{{ Number(b.requests).toLocaleString('ru-RU') }}</td>
+                <td class="mono faint">{{ codesText(b.codes) || '—' }}</td>
+                <td class="mono faint"
+                    style="max-width:290px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                    :title="b.last + ' · ' + b.last_url">
+                  {{ b.last }}<template v-if="b.last_url"> · {{ b.last_url }}</template>
+                </td>
+                <td>
+                  <span v-if="b.blocked" class="pill err">{{ b.blocked }}</span>
+                  <span v-else class="faint">0</span>
+                </td>
+                <td>
+                  <button class="btn sm" @click="filterByBot(b.name)">
+                    {{ fBot === b.name ? 'Сбросить' : 'Только этот' }}</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- что отклонено/заблокировано -->
+      <div v-if="st.blocked && st.blocked.length" class="card"
+           style="margin:0 0 12px;padding:6px 10px">
+        <div class="card-h" style="padding:8px 4px 4px">
+          <span class="card-t">Заблокировано и отклонено</span>
+          <span class="pill err" style="margin-left:auto">
+            {{ blockedTotal.toLocaleString('ru-RU') }}</span>
+        </div>
+        <div class="split" style="margin:6px 4px 10px">
+          <div>
+            <div v-for="r in st.blocked" :key="r[0]" class="row"
+                 style="gap:10px;align-items:center;padding:4px 0">
+              <span style="width:230px">{{ r[0] }}</span>
+              <div class="bar" style="flex:1">
+                <i class="err" :style="{ width: Math.max(3,
+                  r[1] * 100 / (st.blocked[0] ? st.blocked[0][1] : 1)) + '%',
+                  background: 'var(--err)' }"></i>
+              </div>
+              <b class="mono" style="width:70px;text-align:right">
+                {{ Number(r[1]).toLocaleString('ru-RU') }}</b>
+              <span class="faint" style="width:44px;text-align:right">
+                {{ st.requests ? Math.round(r[1] * 100 / st.requests) : 0 }}%</span>
+            </div>
+          </div>
+          <div class="faint" style="font-size:11.5px;line-height:1.55">
+            Причины определяются по коду, URL, User-Agent и настройкам фильтров
+            сайта. Это аналитика по access-логу: после изменения правил старые
+            записи могут классифицироваться приблизительно.
+          </div>
+        </div>
+        <div v-if="st.blocked_samples && st.blocked_samples.length" class="twrap">
+          <table>
+            <thead><tr><th>Время</th><th>IP</th><th>Код</th><th>Причина</th>
+              <th>Запрос</th><th>User-Agent</th></tr></thead>
+            <tbody>
+              <tr v-for="(s, i) in st.blocked_samples" :key="i">
+                <td class="mono faint">{{ s.ts }}</td>
+                <td><IpBadge :ip="s.ip" :info="st.ip_info?.[s.ip]" compact /></td>
+                <td><span class="pill" :class="codeClass(s.code)">{{ s.code }}</span></td>
+                <td class="muted">{{ s.reason }}</td>
+                <td class="mono faint"
+                    style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                    :title="s.url">{{ s.url || '—' }}</td>
+                <td class="mono faint"
+                    style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                    :title="s.ua">{{ s.ua || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- параметры запросов / пути -->
+      <div class="split" style="margin-bottom:12px">
+        <div class="card" style="margin:0">
+          <div class="card-h"><span class="card-t">Параметры запросов (query)</span></div>
+          <template v-if="st.top_query_keys && st.top_query_keys.length">
+            <div v-for="(q, i) in st.top_query_keys" :key="i" class="row"
+                 style="justify-content:space-between;font-size:12.5px;padding:3px 0">
+              <span class="mono">{{ q[0] }}</span>
+              <span class="pill gray">{{ q[1].toLocaleString('ru-RU') }}</span>
+            </div>
+          </template>
+          <div v-else class="empty">параметров в URL нет</div>
+        </div>
+        <div class="card" style="margin:0">
+          <div class="card-h"><span class="card-t">Популярные пути</span></div>
+          <template v-if="st.top_paths && st.top_paths.length">
+            <div v-for="(p, i) in st.top_paths" :key="i" class="row"
+                 style="justify-content:space-between;font-size:12.5px;padding:3px 0">
+              <span class="mono" style="word-break:break-all">{{ p[0] }}</span>
+              <span class="pill gray" style="flex-shrink:0;margin-left:8px">
+                {{ p[1].toLocaleString('ru-RU') }}</span>
+            </div>
+          </template>
+          <div v-else class="empty">нет данных</div>
+        </div>
+      </div>
+
       <!-- методы и источники -->
       <div class="split" style="margin-bottom:12px">
         <div class="card" style="margin:0">
@@ -286,7 +450,7 @@ onBeforeUnmount(() => {
       <!-- топы: страницы, IP, боты/UA -->
       <div class="split">
         <div class="card" style="margin:0">
-          <div class="card-h"><span class="card-t">Популярные страницы</span></div>
+          <div class="card-h"><span class="card-t">Популярные URL (с query)</span></div>
           <template v-if="st.top_urls.length">
             <div v-for="(u, i) in st.top_urls" :key="i" class="row"
                  style="justify-content:space-between;font-size:12.5px;padding:3px 0">
@@ -326,11 +490,14 @@ onBeforeUnmount(() => {
           <div class="kv">
             <b>Запросов ботов</b><span>{{ Number(st.bots).toLocaleString('ru-RU') }}
               ({{ st.requests ? Math.round(st.bots * 100 / st.requests) : 0 }}%)</span>
+            <b>Поисковых роботов</b><span>{{ searchBots.toLocaleString('ru-RU') }}</span>
+            <b>Известных ботов</b><span>{{ Number(st.known_bot_requests || 0).toLocaleString('ru-RU') }}</span>
+            <b>Заблокировано/отклонено</b><span>{{ blockedTotal.toLocaleString('ru-RU') }}</span>
             <b>Людей/систем</b><span>{{ Number(st.requests - st.bots).toLocaleString('ru-RU') }}</span>
           </div>
           <div class="faint" style="font-size:11.5px;margin-top:6px">
-            Боты определяются по User-Agent (bot, crawler, spider). Грубые сканеры
-            видно во вкладке «Фильтры» — там настраивается их блокировка.
+            Поисковые роботы определяются по User-Agent; причины блокировок
+            показаны выше. Для изменения правил откройте вкладку «Фильтры».
           </div>
         </div>
       </div>
