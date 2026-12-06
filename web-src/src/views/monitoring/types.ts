@@ -102,6 +102,8 @@ export interface HealthLast {
   ms: number;
   code?: number;
   ext?: { ok: boolean };
+  error?: string;
+  via?: string;
 }
 
 export interface HealthReport {

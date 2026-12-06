@@ -35,6 +35,14 @@ function respTxt(r: HealthRow): string {
   if (!last) return '—';
   return last.ok ? last.ms + ' мс' : 'HTTP ' + (last.code || '—');
 }
+function respTitle(r: HealthRow): string {
+  const last = r.h?.last;
+  if (!last) return '';
+  if (last.error) return last.error;
+  if (last.via === 'public' || last.via === 'public-fallback')
+    return 'Проверка через публичный домен (как видит посетитель)';
+  return 'Проверка локального nginx';
+}
 function respCls(r: HealthRow): string {
   const last = r.h?.last;
   if (!last) return '';
@@ -121,14 +129,15 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
           <tr v-for="r in rows" :key="r.s.id">
             <td><b>{{ r.s.domain }}</b>
               <span v-if="r.s.cdn === 'cloudflare'" class="pill info"
-                    title="Домен proxied через Cloudflare: прямой IP сервера может быть закрыт, проверка идёт через локальный nginx">
+                    title="Домен proxied через Cloudflare: проверяем публичный ответ (то, что видят посетители), при неудаче — локальный nginx">
                 Cloudflare</span>
               <span v-if="!r.s.enabled" class="pill warn">отключён</span>
               <span v-if="r.s.maintenance" class="pill warn">обслуживание</span></td>
             <td><span class="pill" :class="upPillCls(r.h?.uptime_24h)">{{ upPillTxt(r.h?.uptime_24h) }}</span></td>
             <td>{{ r.h?.uptime_7d != null ? r.h.uptime_7d + '%' : '—' }}</td>
             <td>
-              <span v-if="r.h?.last" class="pill" :class="respCls(r)">{{ respTxt(r) }}</span>
+              <span v-if="r.h?.last" class="pill" :class="respCls(r)"
+                    :title="respTitle(r)">{{ respTxt(r) }}</span>
               <template v-else>—</template>
               <span v-if="extTxt(r)" class="pill" :class="extCls(r)"
                     :title="extCls(r) === 'ok'
