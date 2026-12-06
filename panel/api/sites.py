@@ -1888,15 +1888,61 @@ def get_security(handler, qs, sid):
 
 
 # -- резервные копии конкретного сайта --------------------------------------
+def _db_key(rec):
+    if not rec:
+        return ""
+    return "%s:%s" % (rec.get("engine") or "mysql", rec.get("name") or "")
+
+
+def _site_db_key(site, dbs):
+    did = site.get("db_id") or 0
+    if not did:
+        return ""
+    rec = next((d for d in dbs if d.get("id") == did), None)
+    return _db_key(rec) if rec else ""
+
+
 @get("/api/site/:sid/backup")
 def site_backup_get(handler, qs, sid):
     site = CTX.store.find_site(sid)
     if not site:
         return err("сайт не найден", 404)
     from ..state import default_site_backup
+    from ..core import db as db_mod
     cfg = site.setdefault("backup", default_site_backup())
+    st_dbs = CTX.store.data.get("dbs")
+    if not isinstance(st_dbs, list):
+        st_dbs = []
+    linked = next((d for d in st_dbs
+                   if d.get("id") == (site.get("db_id") or 0)), None)
+    db_key = _db_key(linked)
+    actual = db_mod.list_dbs("mysql") + db_mod.list_dbs("pg")
+    actual_keys = set()
+    dbs = []
+    for d in actual:
+        eng = (d.get("engine") or "mysql").lower()
+        nm = d.get("name") or ""
+        key = "%s:%s" % (eng, nm)
+        if not nm or key in actual_keys:
+            continue
+        actual_keys.add(key)
+        rec = next((x for x in st_dbs if x.get("name") == nm and
+                    (x.get("engine") or "mysql") == eng), None)
+        owner = next((s for s in CTX.store.data.get("sites", [])
+                      if s.get("id") != sid and
+                      _site_db_key(s, st_dbs) == key), None)
+        dbs.append({"key": key,
+                    "id": rec.get("id") if rec else 0,
+                    "name": nm, "engine": eng,
+                    "owner": owner.get("domain", "") if owner else ""})
+    if db_key and db_key not in actual_keys and linked:
+        dbs.insert(0, {"key": db_key, "id": linked.get("id") or 0,
+                       "name": linked.get("name") or db_key.split(":", 1)[-1],
+                       "engine": linked.get("engine") or "mysql",
+                       "owner": "", "missing": True})
     return ok(backup=cfg, remote=backup_mod.remote_settings(),
-              backups=backup_mod.history(sites=[site["domain"]]))
+              backups=backup_mod.history(sites=[site["domain"]]),
+              db_id=site.get("db_id") or 0, db_key=db_key, dbs=dbs)
 
 
 @post("/api/site/:sid/backup/save")
@@ -1908,6 +1954,7 @@ def site_backup_save(handler, body, sid):
     if not isinstance(upd, dict):
         return err("некорректные настройки бэкапа")
     from ..core import services as svc_mod
+    from ..core import db as db_mod
     cron = str(upd.get("cron") or "0 3 * * *").strip()
     if not svc_mod.valid_cron_expr(cron):
         return err("некорректное расписание бэкапа")
@@ -1920,16 +1967,56 @@ def site_backup_save(handler, body, sid):
     remote = str(upd.get("remote") or "inherit")
     if remote not in ("inherit", "local", "remote"):
         return err("хранение: inherit, local или remote")
-    old = dict(site.get("backup") or {})
+    st_dbs = CTX.store.data.get("dbs")
+    if not isinstance(st_dbs, list):
+        st_dbs = []
+        CTX.store.data["dbs"] = st_dbs
+    new_db_id = site.get("db_id") or 0
+    raw_key = body.get("db_key")
+    if raw_key is not None:
+        key = str(raw_key or "").strip().lower()
+        if not key:
+            new_db_id = 0
+        else:
+            eng, _, nm = key.partition(":")
+            if not nm:
+                eng, nm = "mysql", eng
+            if eng not in ("mysql", "pg") or not db_mod.valid_name(nm, eng):
+                return err("некорректная база данных")
+            actual = {"%s:%s" % ((d.get("engine") or "mysql").lower(),
+                                 d.get("name") or "")
+                      for d in (db_mod.list_dbs("mysql") +
+                                db_mod.list_dbs("pg"))}
+            if key not in actual:
+                return err("база %s не найдена" % nm, 404)
+            rec = next((d for d in st_dbs if d.get("name") == nm and
+                        (d.get("engine") or "mysql").lower() == eng), None)
+            if rec is None:
+                ids = [int(d.get("id") or 0) for d in st_dbs]
+                rec = {"id": max(ids + [0]) + 1, "name": nm,
+                       "engine": eng, "user": "", "size_bytes": 0,
+                       "tables": 0}
+                st_dbs.append(rec)
+            owner = next((s for s in CTX.store.data.get("sites", [])
+                          if s.get("id") != sid and
+                          _site_db_key(s, st_dbs) == key), None)
+            if owner:
+                return err("база уже привязана к сайту %s"
+                           % owner.get("domain", ""), 409)
+            new_db_id = int(rec.get("id") or 0)
+    old = {"backup": dict(site.get("backup") or {}),
+           "db_id": site.get("db_id") or 0}
+    site["db_id"] = new_db_id
     site["backup"] = {
         "enabled": bool(upd.get("enabled")), "cron": cron,
         "keep": keep, "remote": remote,
-        "with_db": bool(upd.get("with_db", True)),
+        "with_db": bool(upd.get("with_db", True)) and new_db_id != 0,
     }
     okc, cerr = svc_mod.cron_write_system(
         svc_mod._cron_system_jobs(CTX.store.data))
     if not okc:
-        site["backup"] = old
+        site["backup"] = old["backup"]
+        site["db_id"] = old["db_id"]
         svc_mod.cron_write_system(
             svc_mod._cron_system_jobs(CTX.store.data))
         return err("не удалось записать crontab: %s" % cerr, 500)

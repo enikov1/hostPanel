@@ -289,7 +289,10 @@ def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
             "sites": [s["domain"] for s in sites],
             "dbs": db_keys,
             "scope": "site" if site_ids else ("db" if parsed_dbs else "full"),
-            "with_db": bool(dumped), "with_pg": bool(pg_dumped),
+            # в демо mysqldump не выполняется — помечаем дамп как включённый,
+            # чтобы карточка сайта показывала реальный состав копии
+            "with_db": bool(dumped or (CTX.demo and mysql_dbs)),
+            "with_pg": bool(pg_dumped or (CTX.demo and pg_dbs)),
             "with_mail": bool(mail_dumped), "remote": "",
             "remote_target": "", "status": "готов"}
     # удалённое хранилище: локальная копия остаётся в любом случае
