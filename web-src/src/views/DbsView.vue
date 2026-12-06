@@ -8,13 +8,14 @@ const sqlHist = moduleRef<string[]>([]);
 
 <script setup lang="ts">
 /* ============ Страница «Базы данных» (старый id 'dbs') ============ */
-import { ref, computed, onMounted, nextTick, reactive } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, apiForm, downloadFile } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
-import { fmtSize } from '../lib/format';
+import { fmtSize, cronHuman } from '../lib/format';
 import { genPassword } from '../lib/pw';
+import { backupTask, startBackup } from '../lib/backupTask';
 import { me } from '../stores';
 import UiIcon from '../components/UiIcon.vue';
 import BrandLogo from '../components/BrandLogo.vue';
@@ -24,6 +25,7 @@ import CredRow from '../components/CredRow.vue';
 import CodeEditor from '../components/CodeEditor.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
 import UiRadio from '../components/ui/UiRadio.vue';
+import UiCheckbox from '../components/ui/UiCheckbox.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -77,13 +79,24 @@ async function load(): Promise<void> {
   loading.value = false;
 }
 
+function onBackupDone(): void {
+  void load();
+  if (dbBackupOpen.value && dbBackupRow.value) {
+    void openDbBackup(dbBackupRow.value);
+  }
+}
+
 onMounted(async () => {
   await load();
+  window.addEventListener('hp-backup-done', onBackupDone);
   // «Создать базу» с Обзора приходит как /databases?create=1
   if (route.query.create === '1') {
     dbCreateDlg();
     void router.replace({ path: '/databases' });
   }
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('hp-backup-done', onBackupDone);
 });
 
 /* ---------- создание базы ---------- */
@@ -339,20 +352,24 @@ async function svcReload(): Promise<void> {
   await load();
 }
 
+const dbClearing = ref('');
 function dbClear(row?: DbRow): void {
   const r0 = row || svcRow.value;
-  if (!r0) return;
+  if (!r0 || dbClearing.value) return;
   confirmDlg('Очистить базу данных',
     'Все таблицы и представления базы «' + r0.name + '» будут удалены. ' +
     'Сама база останется, пользователь и пароль не изменятся. ' +
     'Продолжить? Сначала лучше сделать экспорт.',
     async () => {
+      if (dbClearing.value) return;
+      dbClearing.value = r0.name;
       try {
         const r = await api('/api/db/clear', { method: 'POST', body: {
           name: r0.name, engine: r0.engine || 'mysql' } });
         toast(r.message);
         if (svcOpen.value) await svcReload(); else await load();
       } catch (e) { toastErr(e); }
+      finally { dbClearing.value = ''; }
     });
 }
 
@@ -479,25 +496,105 @@ async function dbSqlRun(): Promise<void> {
   await dbSqlExec(db, sql);
 }
 
+/* ---------- резервные копии базы ---------- */
+const dbBackupOpen = ref(false);
+const dbBackupRow = ref<DbRow | null>(null);
+const dbBackupLoading = ref(false);
+const dbBackupSaving = ref(false);
+const dbBackupErr = ref('');
+const dbBackupRemote = ref<any>({});
+const dbBackupList = ref<any[]>([]);
+const dbBackupCfg = reactive({
+  enabled: false, cron: '0 3 * * *', keep: 7, remote: 'inherit',
+});
+const dbBackupHint = computed(() => cronHuman(dbBackupCfg.cron) || 'по расписанию');
+const dbBackupTarget = computed(() =>
+  dbBackupRemote.value?.s3_bucket || dbBackupRemote.value?.host || '');
+
+async function openDbBackup(row: DbRow): Promise<void> {
+  if (backupTask.running) {
+    toast('Резервное копирование уже выполняется', 'warn');
+    return;
+  }
+  dbBackupRow.value = row;
+  dbBackupErr.value = '';
+  dbBackupOpen.value = true;
+  dbBackupLoading.value = true;
+  try {
+    const d = await api('/api/db/backup?name=' + encodeURIComponent(row.name) +
+      '&engine=' + encodeURIComponent(row.engine || 'mysql'));
+    const b = d.backup || {};
+    dbBackupCfg.enabled = !!b.enabled;
+    dbBackupCfg.cron = b.cron || '0 3 * * *';
+    dbBackupCfg.keep = Number(b.keep) || 7;
+    dbBackupCfg.remote = b.remote || 'inherit';
+    dbBackupRemote.value = d.remote || {};
+    dbBackupList.value = d.backups || [];
+  } catch (e: any) {
+    dbBackupErr.value = e.message || String(e);
+    toastErr(e);
+  } finally {
+    dbBackupLoading.value = false;
+  }
+}
+
+async function saveDbBackup(): Promise<boolean> {
+  const row = dbBackupRow.value;
+  if (!row || dbBackupSaving.value) return false;
+  dbBackupSaving.value = true;
+  try {
+    const r = await api('/api/db/backup/save', { method: 'POST', body: {
+      name: row.name, engine: row.engine || 'mysql',
+      backup: {
+        enabled: dbBackupCfg.enabled, cron: dbBackupCfg.cron.trim(),
+        keep: Number(dbBackupCfg.keep) || 7, remote: dbBackupCfg.remote,
+      } } });
+    toast(r.message || 'настройки бэкапа сохранены');
+    await openDbBackup(row);
+    return true;
+  } catch (e) {
+    toastErr(e);
+    return false;
+  } finally {
+    dbBackupSaving.value = false;
+  }
+}
+
+async function createDbBackup(): Promise<void> {
+  const row = dbBackupRow.value;
+  if (!row || backupTask.running) return;
+  if (!(await saveDbBackup())) return;
+  await startBackup({ db_names: [(row.engine || 'mysql') + ':' + row.name] });
+}
+
 /* ---------- экспорт дампа ---------- */
+const dbExporting = ref('');
 async function dbExport(row: DbRow): Promise<void> {
+  if (dbExporting.value) return;
+  dbExporting.value = row.name;
   try {
     await downloadFile('/api/db/export?name=' + encodeURIComponent(row.name) +
       '&engine=' + encodeURIComponent(row.engine || 'mysql'),
       row.name + '.sql');
   } catch (e) { toastErr(e); }
+  finally { dbExporting.value = ''; }
 }
 
 /* ---------- удаление базы ---------- */
+const dbDeleting = ref('');
 function dbDel(name: string, engine: string): void {
+  if (dbDeleting.value) return;
   confirmDlg('Удалить базу', 'База «' + name + '» и её данные будут удалены безвозвратно.',
     async () => {
+      if (dbDeleting.value) return;
+      dbDeleting.value = name;
       try {
         const r = await api('/api/db/delete',
           { method: 'POST', body: { name, engine: engine || 'mysql' } });
         toast(r.message || 'готово');
         void load();
       } catch (e) { toastErr(e); }
+      finally { dbDeleting.value = ''; }
     });
 }
 </script>
@@ -584,8 +681,12 @@ function dbDel(name: string, engine: string): void {
                 <td>
                   <div class="actions-cell" style="flex-wrap:wrap;justify-content:flex-end;max-width:420px">
                     <button class="btn sm" title="Скачать дамп базы (.sql)"
-                            @click="dbExport(db)">
+                            :disabled="!!dbExporting" @click="dbExport(db)">
                       <UiIcon name="down" :size="14" /> Экспорт</button>
+                    <button class="btn sm" title="Резервные копии базы"
+                            :disabled="backupTask.running"
+                            @click="openDbBackup(db)">
+                      <UiIcon name="archive" :size="14" /> Бэкап</button>
                     <button class="btn sm" title="Загрузить SQL-файл в базу"
                             @click="dbImportDlg(db.name, db.engine || 'mysql')">
                       <UiIcon name="up" :size="14" /> Импорт</button>
@@ -602,9 +703,10 @@ function dbDel(name: string, engine: string): void {
                             @click="dbService(db)">
                       <UiIcon name="gear" :size="14" /> Сервис</button>
                     <button class="btn sm danger" title="Удалить все таблицы, оставив саму базу"
-                            @click="dbClear(db)">
+                            :disabled="!!dbClearing" @click="dbClear(db)">
                       <UiIcon name="refresh" :size="14" /> Очистить</button>
                     <button class="btn sm icon danger" title="Удалить базу"
+                            :disabled="!!dbDeleting"
                             @click="dbDel(db.name, db.engine || 'mysql')">
                       <UiIcon name="trash" :size="14" /></button>
                   </div>
@@ -737,7 +839,7 @@ function dbDel(name: string, engine: string): void {
                   @click="dbMaint('repair')">
             {{ svcBusy === 'repair' ? 'Починяю…' : 'Починить' }}</button>
           <span class="spacer"></span>
-          <button class="btn sm danger" :disabled="!!svcBusy" @click="dbClear()">
+          <button class="btn sm danger" :disabled="!!svcBusy || !!dbClearing" @click="dbClear()">
             Очистить базу…</button>
         </div>
 
@@ -971,6 +1073,81 @@ function dbDel(name: string, engine: string): void {
         <button class="btn primary" :disabled="sqlOut?.kind === 'busy'" @click="dbSqlRun()">
           <UiIcon name="check" :size="15" /> {{ sqlOut?.kind === 'busy' ? 'Выполняю…' : 'Выполнить' }}</button>
         <button class="btn" @click="sqlDlg = false">Закрыть</button>
+      </template>
+    </AppModal>
+
+    <!-- ======== резервные копии базы ======== -->
+    <AppModal :open="dbBackupOpen"
+              :title="'Резервные копии базы «' + (dbBackupRow?.name || '') + '»'"
+              wide @close="dbBackupOpen = false">
+      <div v-if="dbBackupLoading" class="empty loading">Загрузка настроек…</div>
+      <div v-else-if="dbBackupErr" class="notice err">{{ dbBackupErr }}</div>
+      <template v-else>
+        <UiCheckbox v-model="dbBackupCfg.enabled" style="margin:4px 0 8px">
+          <span style="margin-left:2px"><b>Создавать копии по расписанию</b></span>
+        </UiCheckbox>
+        <div class="row">
+          <div class="field" style="flex:1;margin:0">
+            <label>Расписание (cron)</label>
+            <input v-model="dbBackupCfg.cron" class="mono" placeholder="0 3 * * *">
+            <div class="faint" style="font-size:11.5px;margin-top:4px">{{ dbBackupHint }}</div>
+          </div>
+          <div class="field" style="width:170px;margin:0">
+            <label>Хранить копий</label>
+            <input v-model.number="dbBackupCfg.keep" type="number" min="1" max="100">
+          </div>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>Где хранить</label>
+          <UiSelect v-model="dbBackupCfg.remote" :options="[
+            { value: 'inherit', label: 'Как в общих настройках' },
+            { value: 'local', label: 'Только на этом сервере' },
+            { value: 'remote', label: 'Загружать в удалённое хранилище' },
+          ]" />
+          <div class="faint" style="font-size:11.5px;margin-top:4px">
+            <template v-if="dbBackupRemote.enabled">Удалённое хранилище настроено:
+              <b>{{ dbBackupTarget }}</b></template>
+            <template v-else>Удалённое хранилище не настроено — копии останутся
+              локально.</template>
+          </div>
+          <div v-if="dbBackupCfg.remote === 'remote' && !dbBackupRemote.enabled"
+               class="notice warn" style="margin-top:8px">
+            Удалённое хранение выбрано, но не настроено — копия будет локальной.
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;align-items:center;gap:8px">
+          <button class="btn primary" :disabled="dbBackupSaving" @click="saveDbBackup()">
+            <UiIcon name="check" :size="14" />
+            {{ dbBackupSaving ? 'Сохраняю…' : 'Сохранить' }}</button>
+          <button class="btn" :disabled="backupTask.running || dbBackupSaving"
+                  @click="createDbBackup()">
+            <UiIcon name="archive" :size="14" />
+            {{ backupTask.running ? 'Копия создаётся…' : 'Создать сейчас' }}</button>
+        </div>
+
+        <div class="g-title no-line" style="margin-top:14px">Последние копии базы</div>
+        <div class="twrap">
+          <table>
+            <thead><tr><th>Дата</th><th>Размер</th><th>Хранилище</th></tr></thead>
+            <tbody>
+              <tr v-for="b in dbBackupList" :key="b.id">
+                <td class="mono">{{ String(b.created || '').slice(0, 16) }}</td>
+                <td>{{ fmtSize(b.size) }}</td>
+                <td>
+                  <span class="pill" :class="b.remote === 'ok' ? 'ok' : (b.remote ? 'warn' : 'gray')">
+                    {{ b.remote === 'ok'
+                      ? 'удалённо: ' + (b.remote_target || 'хранилище')
+                      : (b.remote ? 'локально (не загружено)' : 'локально') }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="!dbBackupList.length" class="empty">
+            Копий этой базы пока нет.</div>
+        </div>
+      </template>
+      <template #footer>
+        <button class="btn" @click="dbBackupOpen = false">Закрыть</button>
       </template>
     </AppModal>
   </div>

@@ -13,6 +13,7 @@ from ..context import CTX, site_docroot_abs, run
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
     health, confeditor, packages, jobs, files as files_mod, \
     ftp as ftp_mod, sftp as sftp_mod, dns as dns_mod
+from ..core import backup as backup_mod
 from ..core import f2b as f2b_mod
 from ..core import geo as geo_mod
 from ..core import ips as ips_mod
@@ -313,6 +314,8 @@ def _create_site_impl(body, report=None):
         "aliases": [], "redirects": [], "error_pages": {}, "hotlink": False,
         "auth_dirs": [], "cdn": "", "cdn_checked": False}
     site["security"] = default_security()
+    from ..state import default_site_backup
+    site["backup"] = default_site_backup()
     if site["webserver"] == "static":
         site["php"] = ""
     warnings = []
@@ -1882,6 +1885,55 @@ def get_security(handler, qs, sid):
               bot_categories={cid: {"name": cat[1], "desc": cat[2]}
                               for cid, cat in config.BOT_CATEGORIES.items()},
               geo_available=security.geo_module_available())
+
+
+# -- резервные копии конкретного сайта --------------------------------------
+@get("/api/site/:sid/backup")
+def site_backup_get(handler, qs, sid):
+    site = CTX.store.find_site(sid)
+    if not site:
+        return err("сайт не найден", 404)
+    from ..state import default_site_backup
+    cfg = site.setdefault("backup", default_site_backup())
+    return ok(backup=cfg, remote=backup_mod.remote_settings(),
+              backups=backup_mod.history(sites=[site["domain"]]))
+
+
+@post("/api/site/:sid/backup/save")
+def site_backup_save(handler, body, sid):
+    site = CTX.store.find_site(sid)
+    if not site:
+        return err("сайт не найден", 404)
+    upd = body.get("backup") or {}
+    if not isinstance(upd, dict):
+        return err("некорректные настройки бэкапа")
+    from ..core import services as svc_mod
+    cron = str(upd.get("cron") or "0 3 * * *").strip()
+    if not svc_mod.valid_cron_expr(cron):
+        return err("некорректное расписание бэкапа")
+    try:
+        keep = int(upd.get("keep") or 7)
+    except (TypeError, ValueError):
+        return err("количество копий должно быть числом")
+    if not 1 <= keep <= 100:
+        return err("количество копий: от 1 до 100")
+    remote = str(upd.get("remote") or "inherit")
+    if remote not in ("inherit", "local", "remote"):
+        return err("хранение: inherit, local или remote")
+    old = dict(site.get("backup") or {})
+    site["backup"] = {
+        "enabled": bool(upd.get("enabled")), "cron": cron,
+        "keep": keep, "remote": remote,
+        "with_db": bool(upd.get("with_db", True)),
+    }
+    okc, cerr = svc_mod.cron_write_system(
+        svc_mod._cron_system_jobs(CTX.store.data))
+    if not okc:
+        site["backup"] = old
+        svc_mod.cron_write_system(
+            svc_mod._cron_system_jobs(CTX.store.data))
+        return err("не удалось записать crontab: %s" % cerr, 500)
+    return done("настройки бэкапа сайта сохранены")
 
 
 @get("/api/countries")

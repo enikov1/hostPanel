@@ -7,7 +7,7 @@ import re
 import urllib.parse
 
 from .. import config, utils
-from ..context import CTX, fm_allowed, run, site_docroot_abs
+from ..context import CTX, STATE_LOCK, fm_allowed, run, site_docroot_abs
 from ..core import backup
 from ..core import notify as notify_mod, db as db_mod, services, files as files_mod
 from .router import get, post, ok, err, done
@@ -29,10 +29,57 @@ def backups_create(handler, body):
             site_ids = [int(x) for x in site_ids]
         except (TypeError, ValueError):
             return err("некорректный site_ids")
-    meta = backup.create(site_ids, bool(body.get("with_db", True)),
-                         bool(body.get("include_mail")))
-    return done("резервная копия создана: %s"
-                % utils.human_size(meta["size"]), {"backup": meta})
+    db_names = body.get("db_names")
+    if db_names is not None:
+        if not isinstance(db_names, list):
+            return err("db_names должен быть списком")
+        db_names = [str(x) for x in db_names if str(x).strip()]
+    with_db = body.get("with_db")
+    include_mail = bool(body.get("include_mail"))
+    use_remote = body.get("use_remote")
+    keep = body.get("keep")
+    kind, scope = "full", ""
+    cfg = {}
+    if site_ids:
+        kind, scope = "site", ", ".join(str(x) for x in site_ids)
+        site = CTX.store.find_site(site_ids[0]) if len(site_ids) == 1 \
+            else None
+        if site:
+            cfg = site.get("backup") or {}
+            scope = site.get("domain", scope)
+    elif db_names:
+        kind, scope = "db", ", ".join(db_names)
+        if len(db_names) == 1:
+            eng, _, nm = db_names[0].partition(":")
+            if not nm:
+                eng, nm = "mysql", eng
+            cfg = backup.db_backup_cfg(eng, nm)
+    if with_db is None:
+        with_db = cfg.get("with_db", True) if kind == "site" else True
+    if use_remote is None and cfg:
+        use_remote = cfg.get("remote")
+    if use_remote == "inherit":
+        use_remote = None
+    if keep is None and cfg:
+        keep = cfg.get("keep")
+    okc, message = backup.start_create(
+        site_ids=site_ids, db_names=db_names, with_db=bool(with_db),
+        include_mail=include_mail, use_remote=use_remote, keep=keep,
+        kind=kind, scope=scope)
+    if not okc:
+        return err(message, 409)
+    # не вызываем done(): фоновая задача сама сохранит state и метаданные;
+    # иначе два save конкурируют за state.json (на Windows это заметно)
+    try:
+        CTX.store.log_action(message)
+    except Exception:  # noqa: BLE001
+        pass
+    return ok(message=message, task=backup.task_status())
+
+
+@get("/api/backups/task")
+def backups_task(handler, qs):
+    return ok(task=backup.task_status())
 
 
 @post("/api/backups/restore")
@@ -78,6 +125,9 @@ def backups_remote_test(handler, body):
 def db_list(handler, qs):
     # обе СУБД одним списком: у каждой записи поле engine, UI фильтрует
     dbs = db_mod.list_dbs("mysql") + db_mod.list_dbs("pg")
+    for d in dbs:
+        d["backup"] = backup.db_backup_cfg(d.get("engine", "mysql"),
+                                           d.get("name", ""))
     return ok(dbs=dbs, engines=db_mod.engines(),
               charsets=db_mod.charsets("mysql"),
               mysql_available=db_mod.available())
@@ -174,11 +224,78 @@ def db_delete(handler, body):
         return err("некорректное имя базы")
     okc, msg = db_mod.delete(name, engine)
     if okc:
+        # снимаем расписание/настройки бэкапа удалённой базы
+        try:
+            with STATE_LOCK:
+                CTX.store.data.setdefault("settings", {}).setdefault(
+                    "db_backups", {}).pop("%s:%s" % (engine, name), None)
+                CTX.store.save()
+            services.cron_write_system(
+                services._cron_system_jobs(CTX.store.data))
+        except Exception:  # noqa: BLE001
+            pass
         return done("база %s удалена" % name)
     return err(msg, 500)
 
 
-@get("/api/db/users")
+@get("/api/db/backup")
+def db_backup_get(handler, qs):
+    """Настройки бэкапов конкретной базы + история."""
+    name = (qs.get("name", [""])[0] or "").lower()
+    engine = (qs.get("engine", ["mysql"])[0] or "mysql")
+    if not name:
+        from ..state import default_db_backup
+        return ok(backup=default_db_backup(),
+                  remote=backup.remote_settings(), backups=[])
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    if name not in {d["name"] for d in db_mod.list_dbs(engine)}:
+        return err("база не найдена", 404)
+    key = "%s:%s" % (engine, name)
+    return ok(backup=backup.db_backup_cfg(engine, name),
+              remote=backup.remote_settings(),
+              backups=backup.history(dbs=[key]))
+
+
+@post("/api/db/backup/save")
+def db_backup_save(handler, body):
+    """Расписание/хранение бэкапов базы."""
+    name = str(body.get("name") or "").lower()
+    engine = str(body.get("engine") or "mysql")
+    if not db_mod.valid_name(name, engine):
+        return err("некорректное имя базы")
+    if name not in {d["name"] for d in db_mod.list_dbs(engine)}:
+        return err("база не найдена", 404)
+    upd = body.get("backup") or {}
+    if not isinstance(upd, dict):
+        return err("некорректные настройки бэкапа")
+    cron = str(upd.get("cron") or "0 3 * * *").strip()
+    if not services.valid_cron_expr(cron):
+        return err("некорректное расписание бэкапа")
+    try:
+        keep = int(upd.get("keep") or 7)
+    except (TypeError, ValueError):
+        return err("количество копий должно быть числом")
+    if not 1 <= keep <= 100:
+        return err("количество копий: от 1 до 100")
+    remote = str(upd.get("remote") or "inherit")
+    if remote not in ("inherit", "local", "remote"):
+        return err("хранение: inherit, local или remote")
+    old = backup.db_backup_cfg(engine, name)
+    cfg = backup.save_db_backup_cfg(engine, name, {
+        "enabled": bool(upd.get("enabled")), "cron": cron,
+        "keep": keep, "remote": remote})
+    okc, cerr = services.cron_write_system(
+        services._cron_system_jobs(CTX.store.data))
+    if not okc:
+        backup.save_db_backup_cfg(engine, name, old)
+        services.cron_write_system(
+            services._cron_system_jobs(CTX.store.data))
+        return err("не удалось записать crontab: %s" % cerr, 500)
+    return done("настройки бэкапа базы сохранены")
+
+
+@post("/api/db/delete")
 def db_users(handler, qs):
     name = (qs.get("name", [""])[0] or "").lower()
     engine = (qs.get("engine", ["mysql"])[0] or "mysql")

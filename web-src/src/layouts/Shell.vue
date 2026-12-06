@@ -9,6 +9,7 @@ import { api } from '../api/client';
 import { busy } from '../lib/busy';
 import { toggleTheme, currentTheme } from '../lib/theme';
 import UiIcon from '../components/UiIcon.vue';
+import BackupWidget from '../components/BackupWidget.vue';
 
 const emit = defineEmits<{ logout: [] }>();
 
@@ -449,6 +450,7 @@ onBeforeUnmount(() => {
         <slot />
       </main>
     </div>
+    <BackupWidget />
   </div>
 </template>
 

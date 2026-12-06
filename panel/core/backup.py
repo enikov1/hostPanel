@@ -9,12 +9,132 @@ import shlex
 import shutil
 import tarfile
 import tempfile
+import threading
 
 from .. import utils
 from ..context import CTX, STATE_LOCK, run, have, state_unlocked
 
+# Фоновая задача создания копии: один процесс, прогресс для UI.
+TASK = {"running": False, "kind": "", "scope": "", "progress": 0,
+        "phase": "", "log": [], "started": "", "error": "", "done": False,
+        "backup": None}
+TASK_LOCK = threading.RLock()
 
-def create(site_ids=None, with_db=True, include_mail=False):
+
+def task_status():
+    with TASK_LOCK:
+        out = dict(TASK)
+        out["log"] = list(TASK["log"])
+        return out
+
+
+def _task_log(line):
+    with TASK_LOCK:
+        TASK["log"].append("[%s] %s"
+                           % (dt.datetime.now().strftime("%H:%M:%S"), line))
+        del TASK["log"][:-200]
+
+
+def _task_progress(phase, pct, line=None):
+    with TASK_LOCK:
+        TASK["phase"] = phase
+        TASK["progress"] = max(0, min(100, int(pct)))
+    if line:
+        _task_log(line)
+
+
+def start_create(site_ids=None, db_names=None, with_db=True,
+                 include_mail=False, use_remote=None, keep=None,
+                 kind="full", scope=""):
+    """Запускает создание копии в фоне. (ok, message)."""
+    with TASK_LOCK:
+        if TASK["running"]:
+            return False, "резервное копирование уже выполняется"
+        TASK.update(running=True, kind=kind, scope=scope, progress=0,
+                    phase="подготовка", log=[], started=utils.now_str(),
+                    error="", done=False, backup=None)
+    _task_log("старт: %s" % (scope or "полная копия"))
+
+    def worker():
+        try:
+            meta = create(site_ids, with_db=with_db,
+                          include_mail=include_mail, db_names=db_names,
+                          use_remote=use_remote, keep=keep,
+                          on_progress=_task_progress)
+            with TASK_LOCK:
+                TASK["backup"] = meta
+                TASK["progress"] = 100
+                TASK["phase"] = "готово"
+            _task_log("готово: %s" % utils.human_size(meta.get("size", 0)))
+        except Exception as e:  # noqa: BLE001 — показываем ошибку в UI
+            with TASK_LOCK:
+                TASK["error"] = str(e)[:400]
+            _task_log("ошибка: %s" % str(e)[:400])
+        finally:
+            with TASK_LOCK:
+                TASK["running"] = False
+                TASK["done"] = True
+    if CTX.demo:
+        # демо: выполняем сразу, иначе фоновая запись state.json
+        # пересекается со следующими POST в smoke/тестах (Windows)
+        worker()
+        return True, "резервное копирование завершено"
+    threading.Thread(target=worker, daemon=True).start()
+    return True, "резервное копирование запущено"
+
+
+def remote_target_label():
+    cfg = remote_settings(mask=False)
+    if not cfg.get("enabled"):
+        return ""
+    if cfg.get("kind") == "s3":
+        return "S3 %s" % (cfg.get("s3_bucket") or "bucket")
+    return "%s:%s" % (cfg.get("host") or "FTP", cfg.get("path") or "/")
+
+
+def db_backup_cfg(engine, name):
+    from ..state import default_db_backup
+    cfg = default_db_backup()
+    key = "%s:%s" % (engine or "mysql", name)
+    raw = (CTX.store.data.get("settings", {}).get("db_backups")
+           or {}).get(key)
+    if isinstance(raw, dict):
+        cfg.update({k: raw[k] for k in default_db_backup() if k in raw})
+    cfg["_key"] = key
+    return cfg
+
+
+def save_db_backup_cfg(engine, name, cfg):
+    key = "%s:%s" % (engine or "mysql", name)
+    clean = {"enabled": bool(cfg.get("enabled")),
+             "cron": str(cfg.get("cron") or "0 3 * * *"),
+             "keep": int(cfg.get("keep") or 7),
+             "remote": str(cfg.get("remote") or "inherit")}
+    with STATE_LOCK:
+        CTX.store.data.setdefault("settings", {}).setdefault(
+            "db_backups", {})[key] = clean
+        CTX.store.save()
+    return clean
+
+
+def history(sites=None, dbs=None, limit=20):
+    out = []
+    for b in CTX.store.data.get("backups", []):
+        if sites is not None and b.get("sites") != sites:
+            continue
+        if dbs is not None and b.get("dbs") != dbs:
+            continue
+        out.append(b)
+    return out[:limit]
+
+
+def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
+           use_remote=None, keep=None, on_progress=None):
+    def report(phase, pct, line=None):
+        if on_progress:
+            on_progress(phase, pct, line)
+
+    report("prepare", 2, "подготовка копии…")
     store = CTX.store
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     bid = stamp + "-" + secrets.token_hex(3)
@@ -23,17 +143,37 @@ def create(site_ids=None, with_db=True, include_mail=False):
     # bid в имени: две копии в одну секунду больше не перезаписывают друг
     # друга (retention потом могла удалить файл живого бэкапа)
     path = os.path.join(bdir, "backup-%s.tar.gz" % bid)
+    # Домен и docroot приходят из state, но проверяем ещё раз: они
+    # участвуют в путях архива.
     sites = [s for s in store.data["sites"]
-             if not site_ids or s["id"] in site_ids]
+             if (not site_ids or s["id"] in site_ids)
+             and utils.valid_domain(s.get("domain") or "")]
+    from . import db as db_mod
+    parsed_dbs = []
+    for item in (db_names or []):
+        eng, _, nm = str(item).partition(":")
+        if not nm:
+            eng, nm = "mysql", eng
+        eng = (eng or "mysql").lower()
+        if eng not in ("mysql", "pg") or not db_mod.valid_name(nm, eng):
+            raise ValueError("некорректная база: %s" % str(item)[:80])
+        parsed_dbs.append((eng, nm))
     tmp = tempfile.mkdtemp(prefix="hp-dump-")
     sql_path = None
     dumped = False
     pg_dumped = 0
     mail_dumped = False
+    mysql_dbs = []
+    pg_dbs = []
     try:
-        mysql_dbs = [d["name"] for d in (store.data.get("dbs") or [])
-                     if d.get("engine", "mysql") == "mysql"]
-        if with_db and not CTX.demo and have("mysqldump") and mysql_dbs:
+        if parsed_dbs:
+            mysql_dbs = [nm for eng, nm in parsed_dbs if eng == "mysql"]
+            pg_dbs = [nm for eng, nm in parsed_dbs if eng == "pg"]
+        elif with_db:
+            mysql_dbs = [d["name"] for d in db_mod.list_dbs("mysql")]
+            pg_dbs = [d["name"] for d in db_mod.list_dbs("pg")]
+        report("db", 8, "дамп баз данных…")
+        if mysql_dbs and not CTX.demo and have("mysqldump"):
             args = ["mysqldump", "--single-transaction", "--databases"] + \
                 mysql_dbs
             code, out, err = run(args, timeout=600, as_root=True)
@@ -47,9 +187,7 @@ def create(site_ids=None, with_db=True, include_mail=False):
                              % ((err or out or "ошибка mysqldump")[:200]),
                              "warn")
         # PostgreSQL: по одному дампу на базу + manifest для восстановления
-        pg_dbs = [d["name"] for d in (store.data.get("dbs") or [])
-                  if d.get("engine") == "pg"]
-        if with_db and not CTX.demo and have("pg_dump") and pg_dbs:
+        if pg_dbs and not CTX.demo and have("pg_dump"):
             pg_dir = os.path.join(tmp, "pg")
             os.makedirs(pg_dir, exist_ok=True)
             manifest = []
@@ -78,17 +216,27 @@ def create(site_ids=None, with_db=True, include_mail=False):
         # Архив содержит state.json и дампы БД: создаём его сразу 0600,
         # иначе до os.chmod() он какое-то время читается локальными
         # пользователями (umask 022 → 0644).
+        report("archive", 20, "упаковка файлов…")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         # tar всех сайтов может идти минутами — не держим lock панели
+        base = os.path.realpath(os.path.join(store.home, "demo_www")
+                                if CTX.demo else CTX.www_root)
         with state_unlocked():
             with os.fdopen(fd, "wb") as raw:
                 with tarfile.open(fileobj=raw, mode="w:gz") as tar:
-                    for s in sites:
-                        root = os.path.join(store.home, s["docroot"]) \
-                            if CTX.demo else s["docroot"]
-                        if os.path.isdir(root):
+                    total = max(1, len(sites))
+                    for idx, s in enumerate(sites):
+                        root = os.path.realpath(
+                            os.path.join(store.home, s["docroot"])
+                            if CTX.demo else s["docroot"])
+                        inside = (root == base or
+                                  root.startswith(base + os.sep))
+                        if inside and os.path.isdir(root):
                             tar.add(root, arcname=os.path.join(
                                 "www", s["domain"]))
+                        report("archive",
+                               20 + int(55 * (idx + 1) / total),
+                               "упакован %s" % s["domain"])
                     if sql_path and os.path.exists(sql_path):
                         tar.add(sql_path, arcname="databases.sql")
                     pg_dir = os.path.join(tmp, "pg")
@@ -106,21 +254,40 @@ def create(site_ids=None, with_db=True, include_mail=False):
         os.chmod(path, 0o600)  # в архиве state.json с паролями и дампы БД
     except OSError:
         pass
+    db_keys = ["%s:%s" % (e, n) for e, n in parsed_dbs]
+    if not parsed_dbs:
+        db_keys = ["mysql:%s" % n for n in mysql_dbs] + \
+            ["pg:%s" % n for n in pg_dbs]
     meta = {"id": bid, "file": path,
             "size": os.path.getsize(path) if os.path.exists(path) else 0,
             "created": utils.now_str(),
             "sites": [s["domain"] for s in sites],
+            "dbs": db_keys,
+            "scope": "site" if site_ids else ("db" if parsed_dbs else "full"),
             "with_db": bool(dumped), "with_pg": bool(pg_dumped),
-            "with_mail": bool(mail_dumped), "remote": "", "status": "готов"}
+            "with_mail": bool(mail_dumped), "remote": "",
+            "remote_target": "", "status": "готов"}
     # удалённое хранилище: локальная копия остаётся в любом случае
-    if os.path.exists(path):
+    report("remote", 85, "проверка удалённого хранилища…")
+    remote_enabled = bool(remote_settings().get("enabled"))
+    if use_remote is False:
+        meta["remote"] = ""
+    elif use_remote == "remote" and not remote_enabled:
+        meta["remote"] = "удалённое хранилище не настроено"
+    elif os.path.exists(path):
         rok, rmsg = remote_upload(path)
-        meta["remote"] = "ok" if rok else rmsg
-        if not rok:
+        if rok is None:
+            meta["remote"] = ""
+        elif rok:
+            meta["remote"] = "ok"
+            meta["remote_target"] = remote_target_label() or "хранилище"
+        else:
+            meta["remote"] = rmsg
             store.notify("Копия создана, но не загружена в хранилище: %s"
                          % rmsg, "warn")
+    report("done", 100, "копия готова")
     store.data.setdefault("backups", []).insert(0, meta)
-    _retention()
+    _retention(meta, keep)
     store.notify("Резервная копия создана (%s)" % utils.human_size(meta["size"]))
     try:
         from . import notify as _notify
@@ -132,12 +299,45 @@ def create(site_ids=None, with_db=True, include_mail=False):
     return meta
 
 
-def _retention():
-    limit = int(CTX.store.data["settings"].get("backup_retention", 7) or 7)
+def _retention(meta=None, keep=None):
     store = CTX.store
     backups = store.data.get("backups", [])
-    while len(backups) > limit:
-        old = backups.pop()
+    if meta and meta.get("scope") in ("site", "db"):
+        if meta.get("scope") == "site":
+            target = meta.get("sites") or []
+            matching = [b for b in backups
+                        if b.get("scope") == "site"
+                        and (b.get("sites") or []) == target]
+            if keep is None:
+                site = next((s for s in store.data.get("sites", [])
+                             if (s.get("sites") or [s.get("domain")])
+                             == target), None)
+                if site is None:
+                    site = next((s for s in store.data.get("sites", [])
+                                 if s.get("domain") in target), None)
+                keep = int(((site or {}).get("backup") or {}).get(
+                    "keep", 7) or 7)
+        else:
+            target = meta.get("dbs") or []
+            matching = [b for b in backups
+                        if b.get("scope") == "db"
+                        and (b.get("dbs") or []) == target]
+            if keep is None:
+                cfg = (store.data.get("settings", {}).get(
+                    "db_backups") or {}).get(
+                        target[0] if target else "", {})
+                keep = int(cfg.get("keep", 7) or 7)
+        keep = max(1, min(100, int(keep or 7)))
+    else:
+        keep = int(store.data["settings"].get("backup_retention", 7) or 7)
+        matching = [b for b in backups
+                    if b.get("scope") in (None, "full")]
+    while len(matching) > keep:
+        old = matching.pop()
+        try:
+            backups.remove(old)
+        except ValueError:
+            pass
         try:
             if old.get("file") and os.path.exists(old["file"]):
                 os.remove(old["file"])
@@ -552,7 +752,7 @@ def remote_upload(local_path):
     """Загружает готовый архив в удалённое хранилище. (ok, message)."""
     cfg = remote_settings(mask=False)
     if not cfg.get("enabled"):
-        return True, ""
+        return None, ""
     okc, err = _remote_validate(cfg)
     if okc is None:
         return False, err

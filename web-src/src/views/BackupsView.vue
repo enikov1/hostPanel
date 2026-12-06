@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /* ============ Страница «Резервные копии» (старый id 'backups') ============ */
-import { ref, reactive, onMounted } from 'vue';
+import { ref, reactive, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, downloadFile } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
+import { backupTask, startBackup } from '../lib/backupTask';
 import { confirmDlg } from '../lib/confirm';
 import { fmtSize, fmtDate } from '../lib/format';
 import UiIcon from '../components/UiIcon.vue';
@@ -11,7 +12,7 @@ import AppModal from '../components/AppModal.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
 
-interface Backup { id: string; created: string; size: number; sites?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean; remote?: string }
+interface Backup { id: string; created: string; size: number; sites?: string[]; dbs?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean; remote?: string; remote_target?: string }
 
 const loading = ref(true);
 const loadError = ref('');
@@ -110,11 +111,15 @@ async function load(): Promise<void> {
 onMounted(() => {
   void load();
   void loadRemote();
+  window.addEventListener('hp-backup-done', load);
   // ссылка с «Обзора»: /backups?create=1 должна сразу открыть диалог
   if (route.query.create === '1') {
     createBackupDlg();
     void router.replace({ path: '/backups' });
   }
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('hp-backup-done', load);
 });
 
 /* ---------- создание копии ---------- */
@@ -131,16 +136,15 @@ function createBackupDlg(): void {
 const creating = ref(false);
 
 async function createBackup(): Promise<void> {
+  if (creating.value || backupTask.running) return;
   creating.value = true;
   try {
-    toast('Создаётся резервная копия…');
-    const r = await api('/api/backups/create', { method: 'POST', timeoutMs: 1800000, body: { with_db: crtWithDb.value, include_mail: crtMail.value } });
-    crtDlg.value = false;
-    // сервер уже пишет размер в message — второй раз не добавляем
-    toast(r.message || 'готово');
-    void load();
-  } catch (e) { toastErr(e); }
-  creating.value = false;
+    const ok = await startBackup({
+      with_db: crtWithDb.value, include_mail: crtMail.value });
+    if (ok) crtDlg.value = false;
+  } finally {
+    creating.value = false;
+  }
 }
 
 /* ---------- восстановление ---------- */
@@ -164,23 +168,32 @@ function restoreBackup(b: Backup): void {
 }
 
 /* ---------- удаление ---------- */
+const deleting = ref('');
 function delBackup(b: Backup): void {
+  if (deleting.value) return;
   confirmDlg('Удалить копию', 'Резервная копия будет удалена навсегда.',
     async () => {
+      if (deleting.value) return;
+      deleting.value = b.id;
       try {
         const r = await api('/api/backups/delete', { method: 'POST', body: { id: b.id } });
         toast(r.message || 'готово');
         void load();
       } catch (e) { toastErr(e); }
+      finally { deleting.value = ''; }
     });
 }
 
 /* ---------- скачивание ---------- */
+const downloading = ref('');
 async function dlBackup(b: Backup): Promise<void> {
+  if (downloading.value) return;
+  downloading.value = b.id;
   try {
     await downloadFile('/api/backup/download?id=' + encodeURIComponent(b.id),
       'backup_' + b.id + '.tar.gz');
   } catch (e) { toastErr(e); }
+  finally { downloading.value = ''; }
 }
 </script>
 
@@ -195,12 +208,14 @@ async function dlBackup(b: Backup): Promise<void> {
 
     <template v-else>
       <div class="toolbar">
-        <button class="btn primary" @click="createBackupDlg()">
+        <button class="btn primary" :disabled="backupTask.running"
+                @click="createBackupDlg()">
           <UiIcon name="plus" :size="15" />Создать резервную копию</button>
         <button class="btn" @click="remoteOpen()">
           <UiIcon name="up" :size="15" />Хранилище</button>
         <span v-if="remote.enabled && (remote.host || remote.s3_bucket)" class="pill ok">
-          <span class="dot"></span>удалённо: {{ remote.host || remote.s3_bucket }}</span>
+          <span class="dot"></span>удалённо: {{ remote.s3_bucket || remote.host }}</span>
+        <span v-else class="pill gray"><span class="dot"></span>только локально</span>
         <span class="tb-spacer"></span>
         <span class="muted" style="font-size:13px">Копий: {{ backups.length }}</span>
       </div>
@@ -214,22 +229,26 @@ async function dlBackup(b: Backup): Promise<void> {
             <tbody>
               <tr v-for="b in backups" :key="b.id">
                 <td class="mono">{{ fmtDate(b.created) }}</td>
-                <td>{{ (b.sites || []).join(', ') || '—' }}<template v-if="b.with_db"> + MySQL</template><template v-if="b.with_pg"> + PostgreSQL</template><template v-if="b.with_mail"> + почта</template></td>
+                <td>{{ (b.sites || []).join(', ') || '—' }}<template v-if="b.with_db"> + MySQL</template><template v-if="b.with_pg"> + PostgreSQL</template><template v-if="(b.dbs || []).length"> + БД: {{ (b.dbs || []).map((x) => x.split(':').slice(-1)[0]).join(', ') }}</template><template v-if="b.with_mail"> + почта</template></td>
                 <td>{{ fmtSize(b.size) }}</td>
                 <td>
-                  <span v-if="b.remote === 'ok'" class="pill ok" title="Загружено в удалённое хранилище">удалённо ✓</span>
-                  <span v-else-if="b.remote" class="pill warn" :title="b.remote">не загружено</span>
-                  <span v-else class="faint">—</span>
+                  <span v-if="b.remote === 'ok'" class="pill ok"
+                        :title="'Загружено в ' + (b.remote_target || 'удалённое хранилище')">
+                    удалённо: {{ b.remote_target || 'хранилище' }}</span>
+                  <span v-else-if="b.remote" class="pill warn" :title="b.remote">
+                    локально (не загружено)</span>
+                  <span v-else class="faint">локально</span>
                 </td>
                 <td>
                   <div class="actions-cell">
-                    <button class="btn sm" title="Скачать копию" @click="dlBackup(b)">
+                    <button class="btn sm" title="Скачать копию"
+                            :disabled="!!downloading" @click="dlBackup(b)">
                       <UiIcon name="down" :size="13" /></button>
-                    <button class="btn sm" :disabled="!!restoring" @click="restoreBackup(b)">
+                    <button class="btn sm" :disabled="!!restoring || !!deleting" @click="restoreBackup(b)">
                       <span v-if="restoring === b.id" class="spinner" style="width:12px;height:12px"></span>
                       <UiIcon v-else name="refresh" :size="13" /> {{ restoring === b.id ? 'Восстанавливаю…' : 'Восстановить' }}</button>
                     <button class="btn sm icon danger" title="Удалить копию"
-                            :disabled="!!restoring" @click="delBackup(b)">
+                            :disabled="!!restoring || !!deleting" @click="delBackup(b)">
                       <UiIcon name="trash" :size="13" /></button>
                   </div>
                 </td>

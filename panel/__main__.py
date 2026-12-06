@@ -27,6 +27,10 @@ def main():
                     help="домашняя папка панели (по умолчанию /opt/hostpanel)")
     ap.add_argument("--cron-backup", action="store_true",
                     help="служебный режим для cron: сделать бэкап и выйти")
+    ap.add_argument("--backup-site", type=int, default=None,
+                    help="служебный режим для cron: бэкап одного сайта")
+    ap.add_argument("--backup-db", default=None,
+                    help="служебный режим для cron: бэкап базы (mysql:name)")
     ap.add_argument("--ssl-renew", action="store_true",
                     help="служебный режим для cron: продлить SSL-сертификаты "
                          "и проверить сроки")
@@ -86,6 +90,40 @@ def main():
             utils.log("Еженедельный отчёт провалился: %s" % e)
             raise SystemExit(1)
         utils.log("Еженедельный отчёт отправлен")
+        return
+
+    if args.backup_site is not None:
+        home = args.home or config.DEFAULT_HOME
+        set_context(False, home, Store(home, demo=False))
+        from .core import backup
+        site = CTX.store.find_site(args.backup_site)
+        if not site:
+            print("сайт не найден: %s" % args.backup_site)
+            raise SystemExit(1)
+        cfg = site.get("backup") or {}
+        remote = cfg.get("remote") or "inherit"
+        use_remote = False if remote == "local" else (
+            "remote" if remote == "remote" else None)
+        backup.create([site["id"]], with_db=bool(cfg.get("with_db", True)),
+                      use_remote=use_remote,
+                      keep=int(cfg.get("keep") or 7))
+        return
+
+    if args.backup_db:
+        home = args.home or config.DEFAULT_HOME
+        set_context(False, home, Store(home, demo=False))
+        from .core import backup
+        key = str(args.backup_db)
+        eng, _, nm = key.partition(":")
+        if not nm:
+            eng, nm = "mysql", eng
+        cfg = backup.db_backup_cfg(eng, nm)
+        remote = cfg.get("remote") or "inherit"
+        use_remote = False if remote == "local" else (
+            "remote" if remote == "remote" else None)
+        backup.create([], db_names=["%s:%s" % (eng, nm)], with_db=True,
+                      use_remote=use_remote,
+                      keep=int(cfg.get("keep") or 7))
         return
 
     if args.cron_backup:

@@ -203,6 +203,27 @@ def _cron_system_jobs(st):
     служебные панели (автобэкап, автопродление SSL). Порядок задаёт
     номера слотов журналов."""
     jobs = [j for j in st.get("cron", []) if j.get("enabled", True)]
+    # Индивидуальные расписания бэкапов сайтов и баз.
+    for site in st.get("sites", []):
+        b = site.get("backup") or {}
+        expr = str(b.get("cron") or "").strip()
+        if b.get("enabled") and valid_cron_expr(expr):
+            jobs.append({
+                "expr": expr,
+                "command": _panel_cron_cmd("--backup-site %d"
+                                           % int(site.get("id") or 0)),
+                "comment": "бэкап сайта %s" % (site.get("domain") or "")})
+    db_cfg = (st.get("settings", {}).get("db_backups") or {})
+    for key, b in db_cfg.items():
+        if not isinstance(b, dict) or not b.get("enabled"):
+            continue
+        expr = str(b.get("cron") or "").strip()
+        if valid_cron_expr(expr):
+            jobs.append({
+                "expr": expr,
+                "command": _panel_cron_cmd("--backup-db %s"
+                                           % shlex.quote(str(key))),
+                "comment": "бэкап базы %s" % str(key).split(":", 1)[-1]})
     if st["settings"].get("auto_backup_enabled"):
         jobs.append({"expr": st["settings"].get("auto_backup_cron",
                                                 "0 3 * * *"),

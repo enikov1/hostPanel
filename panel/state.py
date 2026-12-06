@@ -222,6 +222,27 @@ def pbkdf2(password, salt):
                                bytes.fromhex(salt), 200_000).hex()
 
 
+def default_site_backup():
+    """Расписание/хранение бэкапов конкретного сайта."""
+    return {
+        "enabled": False,
+        "cron": "0 3 * * *",
+        "keep": 7,
+        "remote": "inherit",   # inherit | local | remote
+        "with_db": True,
+    }
+
+
+def default_db_backup():
+    """Расписание/хранение бэкапов конкретной базы."""
+    return {
+        "enabled": False,
+        "cron": "0 3 * * *",
+        "keep": 7,
+        "remote": "inherit",
+    }
+
+
 def default_security():
     """Настройки безопасности нового сайта (гео/IP/лимиты/WAF)."""
     return {
@@ -304,6 +325,7 @@ class Store:
                                     "digit": True, "special": False},
                 "panel_allow_ips": [],
                 "autoban": default_autoban(),
+                "db_backups": {},
             },
             "sites": [],
             "bans": {"manual": {}},
@@ -335,6 +357,9 @@ class Store:
         if not isinstance(self.data.get("settings"), dict):
             self.data["settings"] = copy.deepcopy(
                 self._seed_base()["settings"])
+        self.data["settings"].setdefault("db_backups", {})
+        if not isinstance(self.data["settings"].get("db_backups"), dict):
+            self.data["settings"]["db_backups"] = {}
         if not isinstance(self.data.get("sites"), list):
             self.data["sites"] = []
         self.data["sites"] = [s for s in self.data["sites"]
@@ -382,6 +407,25 @@ class Store:
             snip = site.setdefault("snippets", default_snippets())
             for key, val in default_snippets().items():
                 snip.setdefault(key, val)
+            bak = site.setdefault("backup", default_site_backup())
+            for key, val in default_site_backup().items():
+                bak.setdefault(key, val)
+        if not isinstance(self.data.get("dbs"), list):
+            self.data["dbs"] = []
+        for db in self.data.get("dbs", []):
+            if not isinstance(db, dict):
+                continue
+            bak = db.setdefault("backup", default_db_backup())
+            for key, val in default_db_backup().items():
+                bak.setdefault(key, val)
+        # Старый код писал remote="ok" даже при ненастроенном хранилище.
+        # Без точной цели такие записи больше не выдаём за «удалённо».
+        if not isinstance(self.data.get("backups"), list):
+            self.data["backups"] = []
+        for b in self.data["backups"]:
+            if isinstance(b, dict) and b.get("remote") == "ok" \
+                    and not b.get("remote_target"):
+                b["remote"] = ""
         self.data.setdefault("health", {})
         self.data.setdefault("packages", self._seed_base()["packages"])
         self.data.setdefault("mail", {"domains": [], "mailboxes": []})

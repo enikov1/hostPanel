@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
+import { backupTask, startBackup } from '../lib/backupTask';
 import { confirmDlg } from '../lib/confirm';
 import { fmtSize } from '../lib/format';
 import { genPassword } from '../lib/pw';
@@ -191,14 +192,14 @@ async function copySite(): Promise<void> {
 }
 
 async function backupSite(id: number, domain: string): Promise<void> {
-  if (backingUp.value !== null) return;
+  if (backupTask.running || backingUp.value !== null) return;
   backingUp.value = id;
   try {
-    const r = await api('/api/backups/create', { method: 'POST', timeoutMs: 1800000,
-      body: { site_ids: [id], with_db: true } });
-    toast('Резервная копия создана (' + fmtSize(r.backup ? r.backup.size : 0) + ') — раздел «Резервные копии»');
-  } catch (e) { toastErr(e); }
-  backingUp.value = null;
+    // с настройками сайта (БД/хранилище/срок) разберётся бэкенд
+    await startBackup({ site_ids: [id] });
+  } finally {
+    backingUp.value = null;
+  }
 }
 
 function delSite(id: number, domain: string): void {
@@ -451,7 +452,7 @@ onBeforeUnmount(() => { unmounted = true; });
                               @click="pmaSiteDlg(s.domain)">
                         <UiIcon :name="pmaInstalled(s.domain) ? 'ext' : 'down'" :size="14" /></button>
                       <button class="btn sm icon" :class="{ warn: backingUp === s.id }"
-                              :disabled="backingUp !== null"
+                              :disabled="backupTask.running || busySite !== 0"
                               :title="'Сделать резервную копию сайта ' + s.domain"
                               @click="backupSite(s.id, s.domain)">
                         <UiIcon name="archive" :size="14" /></button>

@@ -23,6 +23,7 @@ import TabLoad from './site/TabLoad.vue';
 import TabHealth from './site/TabHealth.vue';
 import TabAv from './site/TabAv.vue';
 import TabLogs from './site/TabLogs.vue';
+import TabBackup from './site/TabBackup.vue';
 import {
   fillSiteState, buildSaveBody, siteState, sslActive, type Site,
 } from './site/siteShared';
@@ -55,6 +56,7 @@ const TABS: SiteTab[] = [
   { id: 'health', t: 'Живучесть', d: 'Доступность и инциденты', ic: 'shield', g: 'Мониторинг' },
   { id: 'av', t: 'Антивирус', d: 'Проверка файлов ClamAV', ic: 'shield', g: 'Мониторинг' },
   { id: 'logs', t: 'Логи', d: 'Журналы nginx и PHP', ic: 'file', g: 'Мониторинг' },
+  { id: 'backup', t: 'Резервные копии', d: 'Расписание и хранение', ic: 'archive', g: 'Данные' },
   { id: 'conf', t: 'Конфиги', d: 'nginx, Apache, FPM', ic: 'file', g: 'Экспертам', expert: true },
 ];
 
@@ -239,6 +241,7 @@ onBeforeUnmount(() => {
           <TabHealth v-else-if="activeTab === 'health'" />
           <TabAv v-else-if="activeTab === 'av'" />
           <TabLogs v-else-if="activeTab === 'logs'" />
+          <TabBackup v-else-if="activeTab === 'backup'" />
         </section>
       </div>
     </template>
