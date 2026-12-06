@@ -177,7 +177,8 @@ def main():
             "/api/mail/dns": ("?domain=" + urllib.parse.quote(mail_domain)
                               if mail_domain else ""),
         }
-        DB_ROUTES = {"/api/db/info", "/api/db/tables", "/api/db/users_full"}
+        DB_ROUTES = {"/api/db/info", "/api/db/tables", "/api/db/users",
+                     "/api/db/users_full"}
 
         # --- все GET-маршруты ---
         for path, _fn in ROUTES_GET:

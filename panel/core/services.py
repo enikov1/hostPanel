@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Службы systemd, планировщик cron и брандмауэр ufw."""
+import hashlib
 import os
 import re
 import shlex
@@ -146,9 +147,9 @@ def cron_read_system():
 
 def cron_log_slot(command):
     """Путь к журналу задачи с данной командой (или None)."""
-    for slot, j in enumerate(_cron_system_jobs(CTX.store.data)):
+    for j in _cron_system_jobs(CTX.store.data):
         if j["command"] == command:
-            return cron_log_path(slot)
+            return cron_log_path(command)
     return None
 
 
@@ -169,9 +170,14 @@ fi
 """
 
 
-def cron_log_path(slot):
-    """Файл журнала для слота задачи (слоты нумеруются по порядку)."""
-    return os.path.join(config.CRON_LOG_DIR, "%d.log" % slot)
+def cron_log_path(command):
+    """Файл журнала задачи: стабильный хеш команды.
+
+    Раньше слот был порядковым номером; добавление/удаление задачи
+    сдвигало слоты, и в журнал одной задачи попадали строки другой.
+    """
+    digest = hashlib.sha256(str(command).encode("utf-8")).hexdigest()[:12]
+    return os.path.join(config.CRON_LOG_DIR, "cmd-%s.log" % digest)
 
 
 def _cronwrap_ensure():
@@ -254,9 +260,9 @@ def _cron_system_jobs(st):
 
 def cron_read_log(command):
     """Журнал запусков задачи с данной командой (последние 60 строк)."""
-    for slot, j in enumerate(_cron_system_jobs(CTX.store.data)):
+    for j in _cron_system_jobs(CTX.store.data):
         if j["command"] == command:
-            path = cron_log_path(slot)
+            path = cron_log_path(command)
             try:
                 with open(path, encoding="utf-8",
                           errors="replace") as f:
@@ -284,7 +290,7 @@ def cron_write_system(jobs):
         if not inside:
             lines.append(line)
     block = [CRON_BEGIN]
-    for slot, j in enumerate(jobs):
+    for j in jobs:
         if not j.get("enabled", True):
             continue
         if wrap:
@@ -294,7 +300,7 @@ def cron_write_system(jobs):
             esc = j["command"].replace("'", "'\\''").replace("%", "\\%")
             block.append("%s HP_CMD='%s' %s %s"
                          % (j["expr"], esc, wrap,
-                            cron_log_path(slot)))
+                            cron_log_path(j["command"])))
         else:
             block.append("%s %s" % (j["expr"], j["command"]))
     block.append(CRON_END)

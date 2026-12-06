@@ -6,7 +6,7 @@
 """
 import os
 
-VERSION = "2.49.5"
+VERSION = "2.49.6"
 PANEL_NAME = "HostPanel"
 
 # --- пути -------------------------------------------------------------
@@ -131,9 +131,18 @@ COUNTRIES = {
 
 # --- WAF и боты (регулярные выражения nginx) ---------------------------
 # хорошие роботы — не блокируются общим фильтром «bot» и категориями
-SEARCH_ENGINE_RE = (r"Googlebot|bingbot|DuckDuckBot|YandexBot|Baiduspider|"
-                    r"YandexImages|YandexMetrika|Applebot|Feedfetcher")
-# негативный lookahead: Googlebot/YandexBot/Bingbot проходят, остальные
+# (список синхронизирован с GOOD_BOT_UA в core/bots.py: поисковые системы,
+#  архивные и превью-краулеры; SEO-парсеры и AI-сборщики сюда не входят)
+SEARCH_ENGINE_RE = (
+    r"Googlebot|Google-InspectionTool|Storebot-Google|GoogleOther"
+    r"|Feedfetcher|Mediapartners-Google|AdsBot-Google"
+    r"|bingbot|BingPreview|AdIdxBot|msnbot"
+    r"|YandexBot|YandexImages|YandexMetrika|YandexMobileBot"
+    r"|DuckDuckBot|Baiduspider|Applebot|Sogou|Exabot|Qwantify"
+    r"|SeznamBot|NaverBot|Yeti|Daumoa|MojeekBot"
+    r"|Amazonbot|PetalBot|Slurp|ia_archiver|Mail\.RU_Bot"
+)
+# негативный lookahead: поисковые роботы проходят, остальные
 # *bot/crawler/spider и инструменты — блокируются
 BAD_BOTS_RE = (r"~*^(?!(?i:.*(?:" + SEARCH_ENGINE_RE + r"))).*"
                r"(?:bot|crawler|spider|scraper|curl|wget|python-requests"
@@ -159,7 +168,7 @@ BOT_CATEGORIES = {
                  "Сканеры уязвимостей",
                  "Инструменты поиска дыр: sqlmap, nikto, WPScan и подобные. "
                  "Ломаются к сайту постоянно — блокировать почти всегда стоит."),
-    "abuse": (r"semrush|ahrefs|mj12bot|dotbot|petalbot|serpstatbot|blexbot|"
+    "abuse": (r"semrush|ahrefs|mj12bot|dotbot|serpstatbot|blexbot|"
               r"megaindex|backlinkspy|linkdex",
               "SEO-парсеры и abuse-боты",
               "Парсеры позиций и обратных ссылок: нагружают сайт, пользы "

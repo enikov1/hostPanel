@@ -10,9 +10,12 @@ import re
 
 GOOD_BOT_UA = (
     "googlebot|google-inspectiontool|storebot-google|googleother"
-    "|bingbot|bingpreview|adidxbot|duckduckbot|yandexbot|yandeximages"
-    "|baiduspider|applebot|sogou|exabot|ia_archiver|slurp|qwantify"
-    "|seznambot|facebookexternalhit|twitterbot|linkedinbot"
+    "|feedfetcher|mediapartners-google|adsbot-google"
+    "|bingbot|bingpreview|adidxbot|msnbot|duckduckbot|yandexbot"
+    "|yandeximages|yandexmetrika|yandexmobilebot|baiduspider|applebot"
+    "|sogou|exabot|ia_archiver|slurp|qwantify|seznambot"
+    "|naverbot|yeti|daumoa|mojeekbot|mail\\.ru_bot"
+    "|facebookexternalhit|twitterbot|linkedinbot"
     "|pinterestbot|telegrambot|whatsapp|discordbot"
     "|gptbot|claudebot|claude-web|perplexitybot|ccbot|bytespider"
     "|amazonbot|petalbot"
@@ -24,12 +27,18 @@ _BOT_NAMES = {
     "google-inspectiontool": "Google Inspect",
     "storebot-google": "Storebot-Google",
     "googleother": "GoogleOther",
+    "feedfetcher": "Feedfetcher",
+    "mediapartners-google": "Mediapartners-Google",
+    "adsbot-google": "AdsBot-Google",
     "bingbot": "Bingbot",
     "bingpreview": "BingPreview",
     "adidxbot": "AdIdxBot",
+    "msnbot": "msnbot",
     "duckduckbot": "DuckDuckBot",
     "yandexbot": "YandexBot",
     "yandeximages": "YandexImages",
+    "yandexmetrika": "YandexMetrika",
+    "yandexmobilebot": "YandexMobileBot",
     "baiduspider": "Baiduspider",
     "applebot": "Applebot",
     "sogou": "Sogou",
@@ -38,6 +47,11 @@ _BOT_NAMES = {
     "slurp": "Slurp",
     "qwantify": "Qwantify",
     "seznambot": "SeznamBot",
+    "naverbot": "NaverBot",
+    "yeti": "Yeti",
+    "daumoa": "Daumoa",
+    "mojeekbot": "MojeekBot",
+    "mail.ru_bot": "Mail.RU_Bot",
     "facebookexternalhit": "Facebook",
     "twitterbot": "Twitterbot",
     "linkedinbot": "LinkedInBot",

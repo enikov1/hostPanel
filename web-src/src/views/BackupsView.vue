@@ -224,12 +224,26 @@ async function dlBackup(b: Backup): Promise<void> {
         <div class="twrap">
           <table>
             <thead><tr>
-              <th>Дата</th><th>Состав</th><th>Размер</th><th>Удалённо</th><th></th>
+              <th>Дата</th><th>Состав</th><th>Размер</th><th>Хранилище</th><th></th>
             </tr></thead>
             <tbody>
               <tr v-for="b in backups" :key="b.id">
                 <td class="mono">{{ fmtDate(b.created) }}</td>
-                <td>{{ (b.sites || []).join(', ') || '—' }}<template v-if="b.with_db"> + MySQL</template><template v-if="b.with_pg"> + PostgreSQL</template><template v-if="(b.dbs || []).length"> + БД: {{ (b.dbs || []).map((x) => x.split(':').slice(-1)[0]).join(', ') }}</template><template v-if="b.with_mail"> + почта</template></td>
+                <td>
+                  <template v-if="(b.sites || []).length">
+                    {{ (b.sites || []).join(', ') }}
+                    <template v-if="(b.dbs || []).length"> + БД: {{ (b.dbs || []).map((x) => x.split(':').slice(-1)[0]).join(', ') }}</template>
+                  </template>
+                  <template v-else-if="(b.dbs || []).length">
+                    БД: {{ (b.dbs || []).map((x) => x.split(':').slice(-1)[0]).join(', ') }}
+                  </template>
+                  <template v-else>—</template>
+                  <template v-if="!(b.dbs || []).length">
+                    <template v-if="b.with_db"> + MySQL</template>
+                    <template v-if="b.with_pg"> + PostgreSQL</template>
+                  </template>
+                  <template v-if="b.with_mail"> + почта</template>
+                </td>
                 <td>{{ fmtSize(b.size) }}</td>
                 <td>
                   <span v-if="b.remote === 'ok'" class="pill ok"

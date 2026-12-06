@@ -16,6 +16,11 @@ ACCESS_RE = re.compile(
     r'"([^"]*)" "([^"]*)"')
 
 
+def _panel_ua(ua):
+    """Служебные запросы панели (health/audit/...), не трафик сайта."""
+    return ua.startswith("HostPanel/") or "HostPanelHealth/" in ua
+
+
 def _parse_access_lines(lines, filtr=None):
     """Разбирает строки combined-лога -> агрегаты (с необязательным фильтром)."""
     st = {"requests": 0, "bytes": 0, "codes": {}, "urls": {}, "ips": {},
@@ -26,7 +31,7 @@ def _parse_access_lines(lines, filtr=None):
         if not m:
             continue
         ip, tstr, meth, url, code, size, ref, ua = m.groups()
-        if ua.startswith("HostPanel/"):
+        if _panel_ua(ua):
             # health/audit самой панели — не трафик сайта
             continue
         if filtr and not _match_filter(filtr, ip, code, url, tstr, ua):
@@ -70,7 +75,7 @@ def _parse_access_lines(lines, filtr=None):
         # Служебные запросы самой панели в анализ не включаем — иначе
         # «HostPanel/health» предлагается заблокировать.
         ua_family = ua.split(" ")[0][:60] if ua and ua != "-" else ""
-        if ua_family and not ua.startswith("HostPanel/"):
+        if ua_family and not _panel_ua(ua):
             st["uas"][ua_family] = st["uas"].get(ua_family, 0) + 1
     return st
 
@@ -168,7 +173,7 @@ def _stats_payload(agg, days, filtered=False):
     }
 
 
-STATS_FILTER_VERSION = 4   # смена схемы агрегата -> пересчёт лога
+STATS_FILTER_VERSION = 5   # смена схемы агрегата -> пересчёт лога
 STATS_FILTER_MAX_BYTES = 20_000_000   # потолок разового парса с фильтром
 
 

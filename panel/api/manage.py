@@ -295,7 +295,7 @@ def db_backup_save(handler, body):
     return done("настройки бэкапа базы сохранены")
 
 
-@post("/api/db/delete")
+@get("/api/db/users")
 def db_users(handler, qs):
     name = (qs.get("name", [""])[0] or "").lower()
     engine = (qs.get("engine", ["mysql"])[0] or "mysql")

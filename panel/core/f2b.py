@@ -254,7 +254,7 @@ def render_filter(s):
     ignore_body = "\n              ".join(ignore)
     return (
         "# HostPanel: признаки сканеров и мусорного трафика в access-логах.\n"
-        "# version: 2\n"
+        "# version: 3\n"
         "# Файл управляется панелью (раздел «Автобан»); "
         "ручные правки будут перезаписаны.\n"
         "# 403 на статику и поисковые роботы не считаются.\n"
@@ -481,7 +481,7 @@ def ensure_applied():
                 backend_ok = "backend = polling" in (
                     utils.read_text_file(JAIL_PATH) or "")
                 if not filter_ok:
-                    filter_ok = "# version: 2" in (
+                    filter_ok = "# version: 3" in (
                         utils.read_text_file(FILTER_PATH) or "")
             except OSError:
                 backend_ok = False
