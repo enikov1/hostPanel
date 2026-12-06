@@ -7,7 +7,7 @@ import { NAV, navVisible, navPath, routeLoading } from '../router';
 import { me } from '../stores';
 import { api } from '../api/client';
 import { busy } from '../lib/busy';
-import { toggleTheme, currentTheme } from '../lib/theme';
+import { toggleTheme, themeState } from '../lib/theme';
 import UiIcon from '../components/UiIcon.vue';
 import BackupWidget from '../components/BackupWidget.vue';
 
@@ -15,7 +15,6 @@ const emit = defineEmits<{ logout: [] }>();
 
 const route = useRoute();
 const router = useRouter();
-const theme = ref(currentTheme());
 const navOpen = ref(false);
 const sidebar = ref<HTMLElement | null>(null);
 
@@ -305,7 +304,9 @@ function gsPick(r: any): void {
 
 function gsHide(): void { setTimeout(() => { gsOpen.value = false; }, 150); }
 
-function onTheme(): void { theme.value = toggleTheme(); }
+function onTheme(): void {
+  toggleTheme();
+}
 
 function clickOutside(e: MouseEvent): void {
   const t = e.target as HTMLElement;
@@ -392,7 +393,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <button class="btn icon" title="Тема" @click="onTheme">
-          <UiIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="17" />
+          <UiIcon :name="themeState === 'dark' ? 'sun' : 'moon'" :size="17" />
         </button>
         <div class="bell-wrap" style="position:relative">
           <button ref="bellBtn" class="btn icon"

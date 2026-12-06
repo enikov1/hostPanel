@@ -1,13 +1,13 @@
 <script setup lang="ts">
 /* ============ Страница: Настройки (пароль, уведомления, 2FA, диск, миграция) ============ */
-import { reactive, ref, onMounted, onBeforeUnmount } from 'vue';
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
 import { esc } from '../lib/format';
 import { me, session } from '../stores';
-import { applyTheme } from '../lib/theme';
+import { applyTheme, themeState } from '../lib/theme';
 import { copyText } from '../lib/clipboard';
 import { beginPanelUpdate } from '../lib/updateState';
 import UiIcon from '../components/UiIcon.vue';
@@ -147,7 +147,7 @@ async function load(): Promise<void> {
     return;
   }
   const s = d.settings;
-  settings.theme = s.theme === 'dark' ? 'dark' : 'light';
+  settings.theme = themeState.value === 'dark' ? 'dark' : 'light';
   settings.backup_retention = Number(s.backup_retention);
   settings.panel_port = Number(s.panel_port);
   settings.health_interval = Number(s.health_interval) || 60;
@@ -441,7 +441,16 @@ function serverRebootDlg(): void {
 const pc = ref<any>(null);
 const pcBusy = ref(false);
 const pagePort = location.port || '';
+const externalPort = computed(() =>
+  String(pc.value?.tls_port || pagePort ||
+    (location.protocol === 'https:' ? '443' : '80')));
 let pcTimer: ReturnType<typeof setTimeout> | null = null;
+
+// шапка меняет тему локально — страница настроек должна видеть то же
+// значение, иначе сохранение настроек вернёт старую тему
+watch(themeState, (t) => {
+  settings.theme = t === 'dark' ? 'dark' : 'light';
+});
 
 async function pcLoad(silent = false): Promise<void> {
   if (!silent) pcBusy.value = true;
@@ -572,8 +581,18 @@ onBeforeUnmount(() => { if (pcTimer) clearTimeout(pcTimer); });
                       { value: 'light', label: 'светлая' }]" @change="onThemeChange" />
                     <label>Хранить резервных копий (шт.)</label>
                     <input v-model="settings.backup_retention" type="number">
-                    <label>Порт панели (задаётся при установке: PANEL_PORT)</label>
+                    <label>Порт панели (внешний, HTTPS)</label>
+                    <input :value="externalPort" type="number" disabled>
+                    <div class="faint" style="font-size:11.5px;margin:-2px 0 8px">
+                      Сюда вы заходите в браузере. Порт слушает nginx;
+                      он задаётся при установке/настройке HTTPS.
+                    </div>
+                    <label>Внутренний порт Python (PANEL_PORT)</label>
                     <input v-model="settings.panel_port" type="number" disabled>
+                    <div class="faint" style="font-size:11.5px;margin:-2px 0 8px">
+                      Python-процесс панели слушает только 127.0.0.1:{{ settings.panel_port }};
+                      снаружи он закрыт, запросы проксирует nginx.
+                    </div>
                     <label>Интервал проверок живучести, сек (15–3600)</label>
                     <input v-model="settings.health_interval" type="number">
                     <UiCheckbox v-model="settings.fm_restricted">
