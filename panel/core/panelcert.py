@@ -175,8 +175,10 @@ def certbot_version():
         code, out, err = run([p["bin"], "--version"], timeout=30)
         if code == 0:
             text = (out or err or "").strip().splitlines()
-            ver = text[0] if text else ""
-            return _parse_version(ver), ver
+            raw = text[0] if text else ""
+            m = re.search(r"(\d+\.\d+(?:\.\d+)?)", raw)
+            clean = m.group(1) if m else raw
+            return _parse_version(raw), clean
     return (), ""
 
 
@@ -418,7 +420,7 @@ def _cert_info():
             except (TypeError, ValueError):
                 pass
         elif "ip address:" in low:
-            info["san"] = line.strip()
+            info["san"] = line.split(":", 1)[1].strip()
     if "let's encrypt" in info["issuer"].lower():
         info["kind"] = "letsencrypt-ip"
     else:
@@ -702,6 +704,12 @@ def status():
     with STATE_LOCK:
         st = dict(CTX.store.data.get("settings", {}).get("panel_ssl") or {})
     ip = ip or st.get("ip") or public_ip()
+    # У LE-сертификата для IP нет CN: Subject пустой, имя только в SAN.
+    # Показываем в карточке понятное «IP 1.2.3.4», а не прочерк.
+    if info.get("exists") and not info.get("subject"):
+        san = (info.get("san") or "").strip()
+        info["subject"] = ("IP " + san) if san else (
+            ("IP " + ip) if ip else "Let's Encrypt")
     return {
         "ok": True,
         "ip": ip,
