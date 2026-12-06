@@ -42,10 +42,11 @@ const sec = reactive({
   block_empty_ref: false,
 });
 
-/* ---------- флаг страны из ISO-кода (региональные индикаторы) ---------- */
-function flagEmoji(code: string): string {
-  return String.fromCodePoint(
-    ...[...code.toUpperCase()].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65));
+/* ---------- флаг страны: CSS-спрайты flag-icons, а не emoji ----------
+   Windows не содержит глифов региональных индикаторов, поэтому эмодзи-флаги
+   на нём показываются как две буквы. Класс fi fi-xx работает везде. */
+function flagClass(code: string): string {
+  return 'fi fi-' + String(code || '').toLowerCase();
 }
 
 /* ---------- инлайн-компонент: поиск страны с флагами ---------- */
@@ -96,7 +97,8 @@ const CountryPicker = defineComponent({
           onClick: (): void => pick(i),
           onMouseenter: (): void => { act.value = i; },
         }, [
-          h('span', { class: 'geopick-flag' }, flagEmoji(c)),
+          h('span', { class: ['geopick-flag', flagClass(c)],
+                      'aria-hidden': 'true' }),
           h('span', { class: 'geopick-name' }, props.names[c] || c),
           h('span', { class: 'geopick-code mono' }, c),
         ]));
@@ -574,7 +576,8 @@ async function secSave(): Promise<void> {
             <div class="chips" style="margin-top:10px">
               <template v-if="sec.geo_allow.length">
                 <span v-for="c in sec.geo_allow" :key="c" class="chip geo-ok">
-                  {{ flagEmoji(c) }} {{ countries[c] || c }}
+                  <span :class="flagClass(c)" aria-hidden="true"></span>
+                  {{ countries[c] || c }}
                   <button type="button" @click="secRemoveGeo('allow', c)">×</button>
                 </span>
               </template>
@@ -588,7 +591,8 @@ async function secSave(): Promise<void> {
             <div class="chips" style="margin-top:10px">
               <template v-if="sec.geo_deny.length">
                 <span v-for="c in sec.geo_deny" :key="c" class="chip geo-err">
-                  {{ flagEmoji(c) }} {{ countries[c] || c }}
+                  <span :class="flagClass(c)" aria-hidden="true"></span>
+                  {{ countries[c] || c }}
                   <button type="button" @click="secRemoveGeo('deny', c)">×</button>
                 </span>
               </template>

@@ -68,17 +68,29 @@ def ensure_geo_map():
         lines.append("    auto_reload 5m;")
         lines.append("    $country_code country iso_code;")
         lines.append("}")
+        lines.append("# Поисковые роботы проходят независимо от страны:")
+        lines.append("# geo-фильтр не должен скрывать сайт от индексации.")
+        lines.append("map $http_user_agent $hp_search_bot {")
+        lines.append("    default 0;")
+        lines.append("    ~*(%s) 1;" % config.SEARCH_ENGINE_RE)
+        lines.append("}")
         for domain, countries in allowed_all:
-            lines.append("map $country_code $allowed_%s {" % _key(domain))
+            key = _key(domain)
+            lines.append('map "$country_code:$hp_search_bot" '
+                         '$allowed_%s {' % key)
             lines.append("    default no;")
+            lines.append('    "~^.+:1$" yes;')
             for c in countries:
-                lines.append("    %s yes;" % c)
+                lines.append('    "%s:0" yes;' % c)
             lines.append("}")
         for domain, countries in denied_all:
-            lines.append("map $country_code $denied_%s {" % _key(domain))
+            key = _key(domain)
+            lines.append('map "$country_code:$hp_search_bot" '
+                         '$denied_%s {' % key)
             lines.append("    default no;")
+            lines.append('    "~^.+:1$" no;')
             for c in countries:
-                lines.append("    %s yes;" % c)
+                lines.append('    "%s:0" yes;' % c)
             lines.append("}")
         content = "\n".join(lines) + "\n"
     if CTX.demo:
