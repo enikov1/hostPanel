@@ -54,6 +54,20 @@ STATIC_RE = re.compile(
     r"(?i)\.(?:png|jpe?g|gif|webp|svg|ico|bmp|css|js|mjs|map"
     r"|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|pdf)(?:$|\?)")
 
+# Поисковые и «превью»-роботы: их не баним даже за мусорный путь.
+# Проверка по UA (как в WAF панели); подделка UA даёт обход автобана,
+# но такие запросы всё равно режет WAF/nginx.
+GOOD_BOT_UA = (
+    "googlebot|google-inspectiontool|storebot-google|googleother"
+    "|bingbot|bingpreview|adidxbot|duckduckbot|yandexbot|yandeximages"
+    "|baiduspider|applebot|sogou|exabot|ia_archiver|slurp|qwantify"
+    "|seznambot|facebookexternalhit|twitterbot|linkedinbot"
+    "|pinterestbot|telegrambot|whatsapp|discordbot"
+    "|gptbot|claudebot|claude-web|perplexitybot|ccbot|bytespider"
+    "|amazonbot|petalbot"
+)
+GOOD_BOT_RE = re.compile(r"(?i)(?:%s)" % GOOD_BOT_UA)
+
 
 # ---------------------------------------------------------------- настройки --
 def get_settings():
@@ -234,17 +248,33 @@ def render_filter(s):
         return custom if custom.endswith("\n") else custom + "\n"
     lines = _failregex_lines(s)
     body = "\n            ".join(lines)
+    ignore = (
+        r'^(?i:<HOST> \S+ \S+ \[[^\]]+\] "[A-Z]+ [^"]*\.(?:png|jpe?g'
+        r'|gif|webp|svg|ico|bmp|css|js|mjs|map|woff2?|ttf|otf|eot'
+        r'|mp4|webm|ogg|mp3|wav|pdf) HTTP/[^"]*" (?:403|429) \d+)',
+        r'^(?i:.*"[^"]*(?:' + GOOD_BOT_UA + r')[^"]*"$)',
+    )
+    ignore_body = "\n              ".join(ignore)
     return (
         "# HostPanel: признаки сканеров и мусорного трафика в access-логах.\n"
         "# Файл управляется панелью (раздел «Автобан»); "
         "ручные правки будут перезаписаны.\n"
-        "# 403 на статику не считаем (hotlink-защита и т.п.)\n"
+        "# 403 на статику и поисковые роботы не считаются.\n"
         "[Definition]\n"
         "failregex = %s\n"
-        "ignoreregex = ^(?i:<HOST> \\S+ \\S+ \\[[^\\]]+\\] \"[A-Z]+ "
-        "[^\"]*\\.(?:png|jpe?g|gif|webp|svg|ico|bmp|css|js|mjs|map"
-        "|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|pdf) HTTP/[^\"]*\" "
-        "(?:403|429) \\d+)\n" % body)
+        "ignoreregex = %s\n" % (body, ignore_body))
+
+
+def _escape_percent(text):
+    """Экранирует literal '%' для ConfigParser fail2ban.
+
+    В failregex есть URL-encoded последовательности (%20, %3c, ...), а
+    ConfigParser считает '%' началом подстановки и падает с «% must be
+    followed by». В файл пишем '%%', fail2ban разворачивает обратно в '%'.
+    Подстановки вида %(name)s оставляем как есть.
+    """
+    text = text.replace("%%", "%")
+    return re.sub(r"%(?!\()", "%%", text)
 
 
 def _ignore_ips(s):
@@ -286,8 +316,8 @@ def apply(settings):
     if not have("fail2ban-client"):
         # настройки всё равно сохраняем: применятся после установки пакета
         return True, "fail2ban не установлен — сохранено без применения"
-    files = [(FILTER_PATH, render_filter(settings)),
-             (JAIL_PATH, render_jail(settings))]
+    files = [(FILTER_PATH, _escape_percent(render_filter(settings))),
+             (JAIL_PATH, _escape_percent(render_jail(settings)))]
     old = {}
     for path, _text in files:
         try:
@@ -728,6 +758,8 @@ def _log_ts(text):
 
 def _noise_reason(code, url, ua):
     url = url or ""
+    if ua and GOOD_BOT_RE.search(ua):
+        return None
     # 403/429 на статику — это hotlink-защита, а не сканер: не баним
     # (тот же ignoreregex действует и в самом fail2ban-фильтре).
     if code in ("403", "429") and STATIC_RE.search(url):

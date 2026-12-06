@@ -73,6 +73,8 @@ const DURATIONS = [
 const available = computed(() =>
   !!(status.value && (status.value.available || status.value.demo)));
 
+const autobanOn = computed(() => !!status.value?.settings?.enabled);
+
 const statePill = computed(() => {
   if (!loaded.value) return { cls: 'gray', text: 'проверка…' };
   const r = status.value;
@@ -256,6 +258,10 @@ async function doManualBan(): Promise<void> {
     toast('Введите корректный IP-адрес', 'err');
     return;
   }
+  if (!autobanOn.value) {
+    toast('Сначала включите автобан и сохраните настройки', 'err');
+    return;
+  }
   if (banning.value) return;
   banning.value = true;
   try {
@@ -277,6 +283,10 @@ async function doManualBan(): Promise<void> {
 }
 
 function banCandidate(c: CandidateRow): void {
+  if (!autobanOn.value) {
+    toast('Сначала включите автобан и сохраните настройки', 'err');
+    return;
+  }
   confirmDlg('Забанить IP?',
     c.ip + ' — ' + c.count + ' подозрительных запросов (сайт ' +
     (c.site || '—') + '). Бан на 24 часа.',
@@ -342,6 +352,7 @@ onBeforeUnmount(() => {
       <div class="faint" style="font-size:12px;margin-bottom:10px">
         Один общий фильтр по access-логам всех сайтов. Бан выполняется через ufw
         и действует на весь сервер, поэтому добавляйте свои адреса в исключения.
+        Поисковые роботы (Googlebot, Bingbot, YandexBot и др.) не банятся.
       </div>
 
       <UiCheckbox v-model="enabledModel" style="margin:8px 0">
@@ -500,6 +511,10 @@ onBeforeUnmount(() => {
 
     <div class="card" style="margin-bottom:12px">
       <div class="card-h"><span class="card-t">Заблокировать вручную</span></div>
+      <div v-if="loaded && !autobanOn" class="notice info" style="margin-bottom:8px">
+        Автобан выключен — включите его выше и сохраните настройки,
+        чтобы банить вручную.
+      </div>
       <div class="row" style="align-items:flex-end">
         <div class="field" style="flex:2;margin:0">
           <label>IP-адрес</label>
@@ -514,7 +529,7 @@ onBeforeUnmount(() => {
           <input v-model="manualReason" maxlength="200"
                  placeholder="например: подозрительная активность">
         </div>
-        <button class="btn danger" :disabled="banning || !available"
+        <button class="btn danger" :disabled="banning || !available || !autobanOn"
                 @click="doManualBan()">
           <UiIcon name="shield" :size="14" />
           {{ banning ? 'Баню…' : 'Забанить' }}</button>
@@ -548,7 +563,7 @@ onBeforeUnmount(() => {
                   text-overflow:ellipsis;white-space:nowrap" :title="c.sample">
                 {{ c.sample }}</td>
               <td><div class="actions-cell">
-                <button class="btn sm" :disabled="!available || c.banned"
+                <button class="btn sm" :disabled="!available || !autobanOn || c.banned"
                         @click="banCandidate(c)">
                   {{ c.banned ? 'Забанен' : 'Забанить' }}</button>
               </div></td>

@@ -437,6 +437,10 @@ async function quickBan(): Promise<void> {
     toast('Введите корректный IP-адрес', 'err');
     return;
   }
+  if (!f2b.value?.settings?.enabled) {
+    toast('Сначала включите автобан на странице «Автобан»', 'err');
+    return;
+  }
   if (quickBanning.value) return;
   quickBanning.value = true;
   try {
@@ -455,6 +459,10 @@ async function quickBan(): Promise<void> {
 }
 
 function banSiteCandidate(c: any): void {
+  if (!f2b.value?.settings?.enabled) {
+    toast('Сначала включите автобан на странице «Автобан»', 'err');
+    return;
+  }
   confirmDlg('Забанить IP?',
     c.ip + ' — ' + c.count + ' подозрительных запросов. Бан на 24 часа ' +
     'и сразу на всех сайтах (общий фильтр).',
@@ -874,7 +882,8 @@ async function secSave(): Promise<void> {
         </div>
         <div class="faint" style="font-size:12px;margin-bottom:10px">
           Общий фильтр по логам всех сайтов: 403 WAF и разведка по мусорным
-          путям. Настройки, полный список блокировок и история — на странице
+          путям. Поисковые роботы (Googlebot, Bingbot, YandexBot и др.)
+          не банятся. Настройки, полный список блокировок и история — на странице
           <router-link to="/fail2ban">«Автобан»</router-link>.
         </div>
         <div v-if="f2b && !f2b.available && !f2b.demo" class="notice warn">
@@ -888,7 +897,7 @@ async function secSave(): Promise<void> {
                    @keyup.enter="quickBan()">
           </div>
           <button class="btn danger"
-                  :disabled="quickBanning || (f2b && !f2b.available)"
+                  :disabled="quickBanning || (f2b && (!f2b.available || !f2b.settings?.enabled))"
                   @click="quickBan()">
             <UiIcon name="shield" :size="14" />
             {{ quickBanning ? 'Баню…' : 'Забанить' }}</button>
@@ -900,7 +909,8 @@ async function secSave(): Promise<void> {
             <span class="mono"><b>{{ c.ip }}</b></span>
             <span class="faint">{{ c.count }} · {{ c.reason }}</span>
             <span class="spacer"></span>
-            <button class="btn sm danger" :disabled="quickBanning || c.banned"
+            <button class="btn sm danger"
+                    :disabled="quickBanning || c.banned || (f2b && !f2b.settings?.enabled)"
                     @click="banSiteCandidate(c)">
               {{ c.banned ? 'Забанен' : 'Забанить' }}</button>
           </div>
