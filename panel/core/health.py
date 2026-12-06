@@ -374,10 +374,12 @@ def _watch_fail2ban():
         return
     from . import f2b
     current = set(f2b.all_banned_ips())
+    # ручной бан админ сделал сам — уведомлять его об этом не нужно
+    manual = set(f2b.manual_ips())
     with STATE_LOCK:
         prev = set(CTX.store.data.setdefault("security_watch", {})
                    .get("banned", []))
-        new = current - prev
+        new = current - prev - manual
         if current != prev:
             CTX.store.data.setdefault("security_watch", {})[
                 "banned"] = sorted(current)

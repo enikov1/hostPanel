@@ -11,9 +11,11 @@ import UiIcon from '../components/UiIcon.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
 import IpBadge from '../components/IpBadge.vue';
+import AppModal from '../components/AppModal.vue';
 
 interface BanRow {
-  ip: string; jail: string; remaining: number | null; until: string;
+  ip: string; jail: string; jail_label?: string;
+  remaining: number | null; until: string;
   manual: boolean; reason: string;
   country_code?: string; country_name?: string;
   cloudflare?: boolean; bot?: string;
@@ -38,6 +40,15 @@ interface F2bStatus {
   events: EventRow[]; configs: any; total_banned: number;
   geo_available?: boolean;
   client_ip?: string;
+}
+
+interface BanDetail {
+  ip: string; jail: string; jail_label?: string; found: boolean;
+  manual?: boolean; reason?: string; site?: string; time?: string;
+  request?: string; code?: string; ua?: string; count?: number;
+  filter?: string; custom_filter?: boolean;
+  last?: { time?: string; site?: string; request?: string; code?: string; ua?: string };
+  note?: string; until?: string | number; seconds?: number;
 }
 
 const loaded = ref(false);
@@ -70,6 +81,11 @@ const banning = ref(false);
 
 const candidates = ref<CandidateRow[]>([]);
 const candLoading = ref(false);
+
+const detailOpen = ref(false);
+const detailLoading = ref(false);
+const detailError = ref('');
+const detail = ref<BanDetail | null>(null);
 
 const DURATIONS = [
   { value: 3600, label: '1 час' },
@@ -244,8 +260,9 @@ function fmtLeft(sec: number | null | undefined): string {
 }
 
 function unban(row: BanRow): void {
+  const label = row.jail_label || row.jail;
   confirmDlg('Разбанить IP?',
-    row.ip + ' будет разбанен в jail ' + row.jail + '.',
+    row.ip + ' будет разбанен в jail ' + label + '.',
     async () => {
       try {
         const r = await api('/api/fail2ban/unban', {
@@ -258,7 +275,8 @@ function unban(row: BanRow): void {
 
 function unbanAll(): void {
   confirmDlg('Снять все блокировки?',
-    'Будут разбанены все IP в обоих jail (автобан сайтов и вход в панель).',
+    'Будут разбанены все IP во всех jail: автобан сайтов, вход в панель '
+    + 'и ручные блокировки.',
     async () => {
       try {
         const r = await api('/api/fail2ban/unban_all', {
@@ -267,6 +285,21 @@ function unbanAll(): void {
         await refreshLive();
       } catch (e) { toastErr(e); }
     }, false);
+}
+
+async function showBanDetail(row: BanRow): Promise<void> {
+  detailOpen.value = true;
+  detailLoading.value = true;
+  detailError.value = '';
+  detail.value = null;
+  try {
+    const r = await api('/api/fail2ban/ban-detail?ip=' +
+      encodeURIComponent(row.ip) + '&jail=' + encodeURIComponent(row.jail));
+    detail.value = r as BanDetail;
+  } catch (e: any) {
+    detailError.value = (e && e.message) || String(e);
+  }
+  detailLoading.value = false;
 }
 
 async function doManualBan(): Promise<void> {
@@ -527,12 +560,17 @@ onBeforeUnmount(() => {
           <tbody>
             <tr v-for="row in status?.banned || []" :key="row.jail + row.ip">
               <td><IpBadge :ip="row.ip" :info="row" compact /></td>
-              <td class="muted mono">{{ row.jail }}</td>
+              <td class="muted mono">{{ row.jail_label || row.jail }}</td>
               <td>{{ fmtLeft(row.remaining) }}</td>
               <td class="muted">
                 <span v-if="row.manual" class="pill warn">вручную</span>
                 <span v-if="row.reason"> {{ row.reason }}</span>
-                <span v-else-if="!row.manual" class="faint">авто (фильтр)</span>
+                <template v-else-if="!row.manual">
+                  <span class="faint">авто (фильтр)</span>
+                  <button class="detail-link" @click="showBanDetail(row)"
+                          title="Показать, что именно совпало в логе">
+                    детали</button>
+                </template>
               </td>
               <td><div class="actions-cell">
                 <button class="btn sm" @click="unban(row)">Разбанить</button>
@@ -649,5 +687,60 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <AppModal :open="detailOpen" title="Детали блокировки"
+              @close="detailOpen = false">
+      <div v-if="detailLoading" class="muted">Ищу совпадение в логах…</div>
+      <div v-else-if="detailError" class="notice err">{{ detailError }}</div>
+      <div v-else-if="detail">
+        <div class="kv">
+          <b>IP</b><span class="mono">{{ detail.ip }}</span>
+          <b>Jail</b><span class="mono">{{ detail.jail_label || detail.jail }}</span>
+          <b>Причина</b><span>{{ detail.found ? (detail.reason || '—') : 'не найдена' }}</span>
+          <template v-if="detail.found && !detail.manual">
+            <b>Сайт</b><span>{{ detail.site || '—' }}</span>
+            <b>Время</b><span class="mono">{{ detail.time || '—' }}</span>
+            <b>Запрос</b><span class="mono detail-wrap">{{ detail.request || '—' }}</span>
+            <b>Код</b><span>{{ detail.code || '—' }}</span>
+            <b>User-Agent</b><span class="mono detail-wrap">{{ detail.ua || '—' }}</span>
+            <b>Совпадений</b><span>{{ detail.count || 1 }}</span>
+          </template>
+          <template v-if="detail.manual">
+            <b>Срок</b><span>{{ detail.seconds ? fmtLeft(detail.seconds) : '—' }}</span>
+          </template>
+        </div>
+        <div v-if="detail.note" class="faint" style="font-size:12.5px;margin-top:8px">
+          {{ detail.note }}
+        </div>
+        <div v-if="!detail.found && !detail.manual" class="notice warn"
+             style="margin-top:10px">
+          {{ detail.reason }}
+        </div>
+        <div v-if="detail.last" class="detail-last">
+          <div class="detail-last-t">Последний запрос с этого IP</div>
+          <div class="mono">{{ detail.last.time }} · {{ detail.last.site }}</div>
+          <div class="mono detail-wrap">{{ detail.last.request }}</div>
+          <div class="faint">код {{ detail.last.code }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn primary" @click="detailOpen = false">Понятно</button>
+      </template>
+    </AppModal>
   </div>
 </template>
+
+<style scoped>
+.detail-link {
+  margin-left: 6px; padding: 0; border: 0; background: none;
+  color: var(--primary); font: 500 12px/1.4 var(--font); cursor: pointer;
+  text-decoration: underline dotted;
+}
+.detail-link:hover { text-decoration: underline; }
+.detail-wrap { overflow-wrap: anywhere; }
+.detail-last {
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-2);
+  display: flex; flex-direction: column; gap: 3px; font-size: 12.5px;
+}
+.detail-last-t { font-weight: 600; color: var(--muted); }
+</style>

@@ -32,6 +32,15 @@ F2B_LOG = "/var/log/fail2ban.log"
 ACCESS_GLOB = os.path.join(config.REAL_LOGS_DIR, "*.access.log")
 
 PERMANENT = 315360000  # «навсегда» = 10 лет (fail2ban умеет -1, но так проще)
+# Ручные баны держим в отдельных jail с фиксированным bantime: если менять
+# bantime общего jail на время ручного бана, fail2ban считает оставшийся
+# срок по текущему значению и после возврата «сжимает» бан до старого.
+MANUAL_FILTER_PATH = "/etc/fail2ban/filter.d/hostpanel-manual.conf"
+MANUAL_JAIL_PATH = "/etc/fail2ban/jail.d/hostpanel-manual.local"
+MANUAL_LOG = os.path.join(config.REAL_LOGS_DIR, "manual-bans.log")
+PANEL_AUTH_LOG = "/var/log/hostpanel/auth.log"
+MANUAL_DURATIONS = (3600, 86400, 604800, 2592000, PERMANENT)
+MANUAL_JAILS = tuple("hostpanel-manual-%d" % s for s in MANUAL_DURATIONS)
 MAX_CONF = 128 * 1024
 CANDIDATE_MAX_BYTES = 8 * 1024 * 1024
 CANDIDATE_MAX_LINES = 400_000
@@ -313,6 +322,54 @@ def render_jail(s):
             " ".join(_ignore_ips(s))))
 
 
+def _manual_jail_name(seconds):
+    return "hostpanel-manual-%d" % int(seconds)
+
+
+def render_manual_filter():
+    """Фильтр для ручных jail: он не должен срабатывать сам по себе."""
+    return ("# HostPanel: служебный фильтр ручных банов (совпадений нет).\n"
+            "[Definition]\n"
+            "failregex = ^<HOST> NEVER-MATCH\n"
+            "ignoreregex =\n")
+
+
+def render_manual_jail(settings):
+    """Jail'ы ручных банов с фиксированным сроком.
+
+    Общий jail hostpanel-sites не трогаем: его bantime остаётся прежним
+    для автоматических банов, а ручной срок обеспечивает отдельный jail.
+    """
+    ignore = " ".join(_ignore_ips(settings))
+    out = ["# HostPanel: ручные баны с фиксированным сроком.\n"
+           "# Управляется панелью (раздел «Автобан»)."]
+    for seconds in MANUAL_DURATIONS:
+        out.append(
+            "\n[%s]\n"
+            "enabled = true\n"
+            "filter = hostpanel-manual\n"
+            "backend = polling\n"
+            "logpath = %s\n"
+            "maxretry = 1000000\n"
+            "findtime = 60\n"
+            "bantime = %d\n"
+            "banaction = ufw\n"
+            "ignoreip = %s\n" % (_manual_jail_name(seconds), MANUAL_LOG,
+                                 seconds, ignore))
+    return "\n".join(out)
+
+
+def _ensure_manual_log():
+    os.makedirs(os.path.dirname(MANUAL_LOG), exist_ok=True)
+    if not os.path.exists(MANUAL_LOG):
+        with open(MANUAL_LOG, "a", encoding="utf-8"):
+            pass
+        try:
+            os.chmod(MANUAL_LOG, 0o640)
+        except OSError:
+            pass
+
+
 def apply(settings):
     """Пишет filter/jail, проверяет и перезагружает fail2ban."""
     if CTX.demo:
@@ -321,7 +378,9 @@ def apply(settings):
         # настройки всё равно сохраняем: применятся после установки пакета
         return True, "fail2ban не установлен — сохранено без применения"
     files = [(FILTER_PATH, _escape_percent(render_filter(settings))),
-             (JAIL_PATH, _escape_percent(render_jail(settings)))]
+             (JAIL_PATH, _escape_percent(render_jail(settings))),
+             (MANUAL_FILTER_PATH, render_manual_filter()),
+             (MANUAL_JAIL_PATH, _escape_percent(render_manual_jail(settings)))]
     old = {}
     for path, _text in files:
         try:
@@ -329,6 +388,7 @@ def apply(settings):
         except OSError:
             old[path] = None
     try:
+        _ensure_manual_log()
         for path, text in files:
             templates.write_text_atomic(path, text)
         code, out, errtxt = run(["fail2ban-client", "-t"], timeout=30)
@@ -401,7 +461,15 @@ def ensure_applied():
         return
     ensure_panel_jail()
     s = get_settings()
+    manual_ok = all(os.path.exists(p) for p in
+                    (MANUAL_FILTER_PATH, MANUAL_JAIL_PATH, MANUAL_LOG))
     if not s.get("enabled"):
+        # ручные jail нужны и при выключенном автобане: уже выданные
+        # ручные баны должны дожить до своего срока
+        if not manual_ok:
+            okc, message = apply(s)
+            if not okc:
+                utils.log("f2b manual jails: %s" % message)
         return
     try:
         code, _out, _err = _f2b(["status", JAIL])
@@ -419,7 +487,7 @@ def ensure_applied():
                 backend_ok = False
                 filter_ok = False
         if code == 0 and files_ok and (backend_ok or s.get("jail_conf")) \
-                and filter_ok:
+                and filter_ok and manual_ok:
             return
         okc, message = apply(s)
         if not okc:
@@ -563,10 +631,10 @@ def _all_banned(jails):
 
 
 def all_banned_ips():
-    """Забаненные IP обоих джейлов; [] в демо/без fail2ban."""
+    """Забаненные IP всех джейлов; [] в демо/без fail2ban."""
     if CTX.demo or not have("fail2ban-client"):
         return []
-    return _all_banned((JAIL, PANEL_JAIL))
+    return _all_banned((JAIL, PANEL_JAIL) + MANUAL_JAILS)
 
 
 def _configs(s):
@@ -590,7 +658,7 @@ def status():
     banned = []
     files = []
     if available:
-        for name in (JAIL, PANEL_JAIL):
+        for name in (JAIL, PANEL_JAIL) + MANUAL_JAILS:
             info = _jail_status(name)
             if not info:
                 continue
@@ -605,8 +673,11 @@ def status():
     man = _manual()
     for row in banned:
         rec = man.get(row["ip"]) or {}
-        row["manual"] = bool(rec)
+        is_manual_jail = row.get("jail") in MANUAL_JAILS
+        row["manual"] = bool(rec) or is_manual_jail
         row["reason"] = str(rec.get("reason") or "")[:200]
+        row["jail_label"] = ("hostpanel-manual" if is_manual_jail
+                             else row.get("jail", ""))
         info = geo.decorate(row["ip"])
         row["country_code"] = info.get("country_code", "")
         row["country_name"] = info.get("country_name", "")
@@ -638,7 +709,14 @@ def _demo_status(s):
         for ip in _demo_ips():
             rec = manual.get(ip) or {}
             info = geo.decorate(ip)
-            banned.append({"ip": ip, "jail": JAIL, "remaining": 3500,
+            until_ts = rec.get("until")
+            remaining = (max(0, int(until_ts - time.time()))
+                         if until_ts else 3500)
+            jail = rec.get("jail") or JAIL
+            banned.append({"ip": ip, "jail": jail,
+                           "jail_label": ("hostpanel-manual"
+                                          if jail in MANUAL_JAILS else jail),
+                           "remaining": remaining,
                            "until": "", "manual": bool(rec),
                            "reason": str(rec.get("reason") or "")[:200],
                            "bot": "",
@@ -692,45 +770,75 @@ def ban(ip, seconds=86400, reason=""):
     s = get_settings()
     if not s.get("enabled"):
         return False, "автобан выключен — включите его на странице «Автобан»"
+    jail = _manual_jail_name(seconds)
+    if jail not in MANUAL_JAILS:
+        return False, ("срок бана: 1 час, 24 часа, 7 дней, 30 дней "
+                       "или навсегда")
     if CTX.demo:
         if ip not in _demo_ips():
             _demo_ips().append(ip)
         _manual()[ip] = {"ip": ip, "reason": reason,
                          "ts": utils.now_str(),
                          "until": int(time.time()) + seconds,
-                         "seconds": seconds}
+                         "seconds": seconds,
+                         "jail": jail}
         return True, "IP %s забанен %s (демо)" % (ip, _duration_text(seconds))
     if not _started():
         return False, "jail автобана не запущен — сохраните настройки ещё раз"
-    code, out, _err = _f2b(["get", JAIL, "bantime"])
-    try:
-        old = int((out or "").strip())
-    except ValueError:
-        old = int(s.get("bantime") or 3600)
-    changed = old != seconds
-    try:
-        if changed:
-            code, _out, errtxt = _f2b(["set", JAIL, "bantime", str(seconds)])
-            if code != 0:
-                return False, "не удалось задать срок: %s" % \
-                    str(errtxt)[:200]
-        code, out, errtxt = _f2b(["set", JAIL, "banip", ip])
-        if code != 0 and "already banned" not in (out + errtxt).lower():
-            return False, "fail2ban: %s" % str(errtxt or out)[:200]
-    finally:
-        if changed:
-            _f2b(["set", JAIL, "bantime", str(old)])
+    code, _out, _err = _f2b(["status", jail])
+    if code != 0:
+        okc, apply_msg = apply(s)
+        if not okc:
+            return False, ("не удалось подготовить jail ручных банов: %s"
+                           % apply_msg)
+        code, _out, _err = _f2b(["status", jail])
+        if code != 0:
+            return False, ("jail %s не запущен — сохраните настройки "
+                           "автобана ещё раз" % jail)
+    if ip in all_banned_ips():
+        return False, "IP %s уже забанен" % ip
+    # запись пишем до команды fail2ban: health-поток не должен успеть
+    # принять этот бан за автоматический и прислать уведомление
+    old_rec = _manual().get(ip)
     _manual()[ip] = {"ip": ip, "reason": reason, "ts": utils.now_str(),
                      "until": int(time.time()) + seconds,
-                     "seconds": seconds}
+                     "seconds": seconds, "jail": jail}
+    code, out, errtxt = _f2b(["set", jail, "banip", ip])
+    if code != 0 and "already banned" not in (out + errtxt).lower():
+        if old_rec:
+            _manual()[ip] = old_rec
+        else:
+            _manual().pop(ip, None)
+        return False, "fail2ban: %s" % str(errtxt or out)[:200]
     return True, "IP %s забанен %s" % (ip, _duration_text(seconds))
+
+
+def manual_ips():
+    """IP, которые админ забанил сам — по ним не шлём уведомления.
+
+    Заодно убираем протухшие записи: иначе после истечения ручного бана
+    они навсегда подавляли бы уведомление о новом авто-бане этого IP.
+    Записи с ещё не истёкшим сроком не трогаем даже если fail2ban пока
+    не успел показать бан — иначе возможна гонка с health-потоком.
+    """
+    man = _manual()
+    now = time.time()
+    for ip, rec in list(man.items()):
+        if not isinstance(rec, dict):
+            man.pop(ip, None)
+            continue
+        seconds = int(rec.get("seconds") or 0)
+        until = int(rec.get("until") or 0)
+        if until and until <= now and seconds < PERMANENT:
+            man.pop(ip, None)
+    return set(man)
 
 
 def unban(ip, jail=JAIL):
     ip = str(ip or "").strip()
     if not _valid_ip(ip):
         return False, "некорректный IP-адрес"
-    if jail not in (JAIL, PANEL_JAIL):
+    if jail not in (JAIL, PANEL_JAIL, *MANUAL_JAILS):
         return False, "неизвестный jail"
     if CTX.demo:
         if ip in _demo_ips():
@@ -740,7 +848,11 @@ def unban(ip, jail=JAIL):
     code, out, errtxt = _f2b(["set", jail, "unbanip", ip])
     if code != 0 and "not banned" not in (out + errtxt).lower():
         return False, "fail2ban: %s" % str(errtxt or out)[:200]
-    _manual().pop(ip, None)
+    rec = _manual().get(ip) or {}
+    # если тот же IP остался в другом (например, ручном) jail — запись
+    # сохраняем, иначе пропадёт причина и метка «вручную»
+    if not rec or rec.get("jail") in (None, "", jail):
+        _manual().pop(ip, None)
     return True, "IP %s разбанен" % ip
 
 
@@ -750,7 +862,7 @@ def unban_all():
         _manual().clear()
         return True, "все баны сняты (демо)"
     count = 0
-    for name in (JAIL, PANEL_JAIL):
+    for name in (JAIL, PANEL_JAIL) + MANUAL_JAILS:
         info = _jail_status(name)
         if not info:
             continue
@@ -758,6 +870,7 @@ def unban_all():
             okc, _msg = unban(row["ip"], name)
             if okc:
                 count += 1
+    _manual().clear()
     return True, "снято блокировок: %d" % count
 
 
@@ -938,10 +1051,165 @@ def candidates(hours=24, site_id=None, limit=50):
                     row["reason"] = reason
     banned = set()
     if not CTX.demo and have("fail2ban-client"):
-        banned = set(_all_banned((JAIL, PANEL_JAIL)))
+        banned = set(all_banned_ips())
     rows = sorted(agg.values(), key=lambda r: (
         1 if r.get("cloudflare") else 0, -r["count"], r["ip"]))
     for row in rows:
         row["banned"] = row["ip"] in banned
         row.pop("_ts", None)
     return rows[:max(1, min(int(limit or 50), 100))]
+
+
+# ------------------------------------------------------ детали авто-бана ----
+def _ban_filter_patterns(settings, ip):
+    """Скомпилированные failregex для конкретного IP.
+
+    Пользовательский фильтр разобрать нельзя — для него возвращаем [] и
+    ниже используем эвристику _noise_reason.
+    """
+    if str(settings.get("filter_conf") or "").strip():
+        return []
+    out = []
+    for pat in _failregex_lines(settings):
+        try:
+            out.append(re.compile(pat.replace("<HOST>", re.escape(ip))))
+        except re.error:
+            continue
+    return out
+
+
+def _detail_reason(code, url, ua):
+    reason = _noise_reason(code, url, ua)
+    if reason:
+        return reason
+    if PATH_RE.search(url or ""):
+        return "разведка по путям"
+    if ARGS_RE.search(url or ""):
+        return "инъекция в параметрах"
+    if code in ("403", "429"):
+        if not ua or ua == "-":
+            return "запрос без User-Agent"
+        if TOOL_UA_RE.search(ua):
+            return "UA инструмента-сканера"
+    return "совпадение с фильтром"
+
+
+def _access_ban_detail(ip, hours):
+    """Ищет в access-логах строку, из-за которой сработал фильтр."""
+    settings = get_settings()
+    patterns = _ban_filter_patterns(settings, ip)
+    cutoff = time.time() - max(1, int(hours)) * 3600
+    best = None
+    best_ts = 0
+    last = None
+    last_ts = 0
+    count = 0
+    for site in CTX.store.data.get("sites") or []:
+        try:
+            path = templates.site_log_paths(site)["access"]
+        except (KeyError, OSError):
+            continue
+        domain = site.get("domain", "")
+        for line in _tail_lines(path):
+            if ip not in line:
+                continue
+            m = stats.ACCESS_RE.match(line)
+            if not m:
+                continue
+            lip, tstr, meth, url, code, _size, _ref, ua = m.groups()
+            if lip != ip:
+                continue
+            ts = _log_ts(tstr)
+            if ts is not None and ts < cutoff:
+                continue
+            item = {"time": tstr, "site": domain,
+                    "request": ("%s %s" % (meth, url))[:400],
+                    "code": code, "ua": (ua or "")[:300]}
+            if ts is not None and ts >= last_ts:
+                last_ts = ts
+                last = item
+            matched = any(rx.match(line) for rx in patterns)
+            if not matched and not patterns:
+                matched = bool(_noise_reason(code, url, ua))
+            if not matched:
+                continue
+            count += 1
+            if best is None or (ts or 0) >= best_ts:
+                best_ts = ts or 0
+                item["reason"] = _detail_reason(code, url, ua)
+                best = item
+    if best is not None:
+        best = dict(best)
+        best["count"] = count
+    return best, last, count
+
+
+def _panel_ban_detail(ip, hours):
+    cutoff = time.time() - max(1, int(hours)) * 3600
+    count = 0
+    last_time = ""
+    last_ts = 0
+    for line in _tail_lines(PANEL_AUTH_LOG):
+        if ("ip=%s" % ip) not in line:
+            continue
+        ts = None
+        try:
+            ts = dt.datetime.strptime(
+                line[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            pass
+        if ts is not None and ts < cutoff:
+            continue
+        count += 1
+        if ts is not None and ts >= last_ts:
+            last_ts = ts
+            last_time = line[:19]
+    if count:
+        return {"found": True, "time": last_time, "site": "панель",
+                "request": "вход в панель", "code": "401", "ua": "",
+                "reason": "неудачные попытки входа в панель",
+                "count": count}
+    return {"found": False, "count": 0}
+
+
+def ban_detail(ip, jail=JAIL, hours=24):
+    """Детали бана: для авто — совпадение в access-логе, для ручного — запись."""
+    ip = str(ip or "").strip()
+    if not _valid_ip(ip):
+        return None
+    if jail in MANUAL_JAILS:
+        rec = _manual().get(ip) or {}
+        return {"ip": ip, "jail": jail, "jail_label": "hostpanel-manual",
+                "manual": True, "found": bool(rec),
+                "reason": str(rec.get("reason") or "забанен вручную"),
+                "until": rec.get("until") or "",
+                "seconds": rec.get("seconds") or 0,
+                "note": "Это ручной бан: сработало действие администратора, "
+                        "а не фильтр."}
+    if jail == PANEL_JAIL:
+        info = _panel_ban_detail(ip, hours)
+        info.update({"ip": ip, "jail": jail, "jail_label": jail,
+                     "manual": bool(_manual().get(ip)),
+                     "filter": PANEL_JAIL})
+        if not info.get("found"):
+            info["reason"] = ("совпадение в auth.log не найдено: "
+                              "возможно, лог ротирован")
+        return info
+    if jail != JAIL:
+        return None
+    best, last, count = _access_ban_detail(ip, hours)
+    custom = bool(str(get_settings().get("filter_conf") or "").strip())
+    out = {"ip": ip, "jail": jail, "jail_label": jail, "manual": False,
+           "found": bool(best), "filter": "hostpanel-sites",
+           "custom_filter": custom, "count": count}
+    if best:
+        out.update(best)
+    elif custom:
+        out["reason"] = ("пользовательский фильтр — автоматический "
+                         "разбор совпадений недоступен")
+    else:
+        out["reason"] = ("совпадение в access-логе не найдено: "
+                         "возможно, лог ротирован")
+    if last:
+        out["last"] = last
+    return out

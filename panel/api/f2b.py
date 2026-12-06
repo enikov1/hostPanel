@@ -81,3 +81,30 @@ def candidates_api(handler, qs):
         if not CTX.store.find_site(site_id):
             return err("сайт не найден", 404)
     return ok(candidates=f2b.candidates(hours, site_id, limit))
+
+
+@get("/api/fail2ban/ban-detail")
+def ban_detail_api(handler, qs):
+    """Что именно совпало в логе для авто-бана (по запросу из UI)."""
+    def one(name, default=None):
+        values = qs.get(name)
+        return values[0] if values else default
+
+    ip = (one("ip", "") or "").strip()
+    jail = (one("jail", f2b.JAIL) or f2b.JAIL).strip()
+    try:
+        hours = int(one("hours", "24"))
+    except (TypeError, ValueError):
+        return err("часы: ожидается число")
+    if not 1 <= hours <= 168:
+        return err("часы: допустимо от 1 до 168")
+    if jail not in (f2b.JAIL, f2b.PANEL_JAIL, *f2b.MANUAL_JAILS):
+        return err("неизвестный jail")
+    if not ip:
+        # без IP — пустой ответ: GET-маршрут должен проходить smoke-тест
+        return ok(ip="", jail=jail, found=False,
+                  reason="IP не указан", count=0)
+    data = f2b.ban_detail(ip, jail, hours)
+    if data is None:
+        return err("некорректный IP-адрес")
+    return ok(**data)
