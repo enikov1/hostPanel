@@ -41,6 +41,11 @@ const sec = reactive({
   ref_allow: [] as string[],
   block_empty_ref: false,
 });
+const savedRateLimit = ref(0);
+const savedRateBurst = ref(20);
+const rateDirty = computed(() =>
+  (Number(sec.rate_limit) || 0) !== savedRateLimit.value ||
+  (Number(sec.rate_burst) || 20) !== savedRateBurst.value);
 
 /* ---------- флаг страны: CSS-спрайты flag-icons, а не emoji ----------
    Windows не содержит глифов региональных индикаторов, поэтому эмодзи-флаги
@@ -173,8 +178,10 @@ async function load(): Promise<void> {
     sec.ip_deny = [...(sd.ip_deny || [])];
     sec.block_bots = !!sd.block_bots;
     sec.waf = !!sd.waf;
-    sec.rate_limit = sd.rate_limit || 0;
-    sec.rate_burst = sd.rate_burst == null ? 20 : sd.rate_burst;
+    sec.rate_limit = Number(sd.rate_limit) || 0;
+    sec.rate_burst = sd.rate_burst == null ? 20 : Number(sd.rate_burst);
+    savedRateLimit.value = Number(sec.rate_limit) || 0;
+    savedRateBurst.value = Number(sec.rate_burst) || 20;
     sec.ua_categories = [...(sd.ua_categories || [])];
     sec.ua_rules = (sd.ua_rules || []).map((r: UaRule) =>
       ({ pattern: String(r.pattern || ''), note: String(r.note || '') }));
@@ -521,6 +528,8 @@ async function secSave(): Promise<void> {
   try {
     const r = await api('/api/sites/security', { method: 'POST',
       body: { id: s.id, security: secBody } });
+    savedRateLimit.value = secBody.rate_limit;
+    savedRateBurst.value = secBody.rate_burst;
     toast(r.message);
   } catch (e) { toastErr(e); }
   finally { secSaving.value = false; }
@@ -862,8 +871,8 @@ async function secSave(): Promise<void> {
       <!-- 7. Ограничение частоты -->
       <div class="card" style="margin:0 0 12px">
         <div class="card-h"><span class="card-t">Ограничение частоты запросов</span>
-          <span class="pill" :class="sec.rate_limit ? 'warn' : 'gray'" style="margin-left:auto">
-            {{ sec.rate_limit ? sec.rate_limit + ' зап./сек' : 'выключено' }}</span>
+          <span class="pill" :class="savedRateLimit ? 'warn' : 'gray'" style="margin-left:auto">
+            {{ savedRateLimit ? savedRateLimit + ' зап./сек' : 'выключено' }}</span>
         </div>
         <div class="faint" style="font-size:12px;margin-bottom:10px">
           Защита от DDoS и брутфорса: если с одного адреса идёт больше запросов,
@@ -873,16 +882,28 @@ async function secSave(): Promise<void> {
         <div class="row">
           <div class="field" style="flex:1;margin:0">
             <label>Запросов в секунду (0 — выключено)</label>
-            <input v-model.number="sec.rate_limit" type="number">
+            <input v-model.number="sec.rate_limit" type="number" min="0">
           </div>
           <div class="field" style="flex:1;margin:0">
             <label>Допуск всплесков (burst)</label>
-            <input v-model.number="sec.rate_burst" type="number">
+            <input v-model.number="sec.rate_burst" type="number" min="0">
             <div class="faint" style="font-size:11.5px;margin-top:4px">
               На сколько запросов разрешено «превысить» лимит коротким всплеском
               (страница грузит 15 файлов разом — и это нормально). Обычно 20–50.
             </div>
           </div>
+        </div>
+        <div class="row" style="align-items:center;margin-top:12px">
+          <span v-if="rateDirty" class="pill warn">изменено — не применено</span>
+          <span v-else class="pill ok">настройка применена</span>
+          <button class="btn primary" style="margin-left:auto"
+                  :disabled="secSaving || !rateDirty" @click="secSave">
+            {{ secSaving ? 'Применение…' : 'Применить лимит' }}
+          </button>
+        </div>
+        <div class="faint" style="font-size:11.5px;margin-top:6px">
+          Эта кнопка сразу сохраняет лимит и перезагружает nginx. Верхняя кнопка
+          «Сохранить» в карточке сайта фильтры безопасности не применяет.
         </div>
       </div>
 
