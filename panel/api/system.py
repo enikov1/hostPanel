@@ -30,6 +30,15 @@ def apps_status(handler, qs):
               running=packages.task_status()["running"])
 
 
+@post("/api/apps/access")
+def apps_access(handler, body):
+    """Пароль phpMyAdmin по явному запросу (не в общем списке)."""
+    okc, data = pma_mod.access(body.get("domain"))
+    if not okc:
+        return err(data, 404)
+    return ok(**data)
+
+
 @post("/api/apps/install")
 def apps_install(handler, body):
     """Установка приложения в выбранный сайт (в фоне)."""

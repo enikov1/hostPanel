@@ -20,8 +20,13 @@ from .router import post, ok, err
 
 # аварийный сброс пароля без логина: root заранее кладёт одноразовый код
 # в этот файл (0600, владелец root), hcp передаёт его в X-Reset-Auth
-RESET_NONCE_FILE = os.path.join(CTX.home, "reset-nonce")
 RESET_NONCE_TTL = 120  # сек — код живёт 2 минуты и сгорает после попытки
+
+
+def _reset_nonce_file():
+    """Путь внутри фактического home (CTX.home задаётся после импорта)."""
+    home = getattr(CTX, "home", "") or ""
+    return os.path.join(home, "reset-nonce") if home else "reset-nonce"
 
 
 def _save_creds():
@@ -39,19 +44,20 @@ def reset_nonce_ok(handler):
         return False
     got = handler.headers.get("X-Reset-Auth", "")
     want = ""
+    nonce_file = _reset_nonce_file()
     try:
-        st = os.stat(RESET_NONCE_FILE)
+        st = os.stat(nonce_file)
         if st.st_uid != 0 or (st.st_mode & 0o022):
             return False  # владелец не root или права слишком широкие
         if time.time() - st.st_mtime > RESET_NONCE_TTL:
             return False
-        with open(RESET_NONCE_FILE, encoding="utf-8") as f:
+        with open(nonce_file, encoding="utf-8") as f:
             want = f.read().strip()
     except OSError:
         return False
     finally:
         try:
-            os.remove(RESET_NONCE_FILE)
+            os.remove(nonce_file)
         except OSError:
             pass
     if not want or not got:

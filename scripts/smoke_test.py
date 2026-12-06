@@ -140,6 +140,17 @@ def main():
                          if e.get("files")), None)
         _, db = call(port, "GET", "/api/db", token)
         db_name = (db.get("dbs") or [{}])[0].get("name", "")
+        _, dn = call(port, "GET", "/api/dns", token)
+        zones = dn.get("zones") or []
+        zone_domain = (zones[0].get("domain") if zones else
+                       (sites[0]["domain"] if sites else ""))
+        zone_saved = any(z.get("created") for z in zones)
+        _, ml = call(port, "GET", "/api/mail", token)
+        quota_email = ((ml.get("mailboxes") or [{}])[0].get("email")
+                       if ml.get("mailboxes") else "")
+        mail_domain = ((ml.get("domains") or [{}])[0].get("domain")
+                       if ml.get("domains") else
+                       (sites[0]["domain"] if sites else ""))
 
         # query-параметры для маршрутов, требующих их
         QS = {
@@ -149,13 +160,37 @@ def main():
             "/api/cron/log": "?command=" + urllib.parse.quote(cron_cmd),
             "/api/files/read": "?path=" + urllib.parse.quote(
                 home + "/state.json"),
+            "/api/files/exists": "?path=" + urllib.parse.quote(
+                home + "/state.json"),
             "/api/db/users": "?name=" + urllib.parse.quote(db_name),
+            "/api/db/info": "?name=" + urllib.parse.quote(db_name),
+            "/api/db/tables": "?name=" + urllib.parse.quote(db_name),
+            "/api/db/users_full": "?name=" + urllib.parse.quote(db_name),
+            "/api/mail/boxes/quota": ("?email=" + urllib.parse.quote(
+                quota_email) if quota_email else ""),
+            "/api/dns/zone": "?domain=" + urllib.parse.quote(zone_domain),
+            "/api/mail/dns": ("?domain=" + urllib.parse.quote(mail_domain)
+                              if mail_domain else ""),
         }
+        DB_ROUTES = {"/api/db/info", "/api/db/tables", "/api/db/users_full"}
 
         # --- все GET-маршруты ---
         for path, _fn in ROUTES_GET:
             real = path.replace(":sid", str(sid)) + QS.get(path, "")
+            if ":" in real:
+                # например /api/jobs/:id: без реального id проверять нечего
+                continue
             if path.startswith("/api/site/:sid") and not sid:
+                continue
+            if path in DB_ROUTES and not db_name:
+                continue
+            if path == "/api/dns/zone" and not zone_domain:
+                continue
+            if path == "/api/dns/export" and not zone_saved:
+                continue
+            if path == "/api/mail/boxes/quota" and not quota_email:
+                continue
+            if path == "/api/mail/dns" and not mail_domain:
                 continue
             if path == "/api/swset/file":
                 if not sw_entry:

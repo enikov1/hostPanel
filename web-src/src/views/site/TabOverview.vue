@@ -81,7 +81,7 @@ async function siteAuditDlg(): Promise<void> {
   auditLoading.value = true;
   auditOpen.value = true;
   let r: any;
-  try { r = await api('/api/site/' + s.id + '/audit'); }
+  try { r = await api('/api/site/' + s.id + '/audit', { timeoutMs: 180000 }); }
   catch (e) { auditOpen.value = false; auditLoading.value = false; toastErr(e); return; }
   audit.value = r;
   auditLoading.value = false;

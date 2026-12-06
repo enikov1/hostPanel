@@ -10,6 +10,7 @@
 строится только из проверенного домена; конфиг BIND проверяется
 named-checkconf/named-checkzone, при ошибке — откат.
 """
+import copy
 import ipaddress
 import os
 import re
@@ -364,16 +365,28 @@ def delete_zone(domain):
         return False, "зона не найдена"
     domain = z["domain"]
     was_applied = bool(z.get("applied"))
+    old = copy.deepcopy(z)
     _zones().remove(z)
     if not CTX.demo and was_applied and bind_status()["installed"]:
-        try:
-            _sync_conf()
-            _reload()
-            path = _zone_path(domain)
-            if os.path.exists(path):
+        okc, err = _sync_conf()
+        if not okc:
+            _zones().append(old)
+            return False, "не удалось обновить named.conf: %s" % err
+        okc, err = _reload()
+        if not okc:
+            # возвращаем зону в state и named.conf
+            _zones().append(old)
+            try:
+                _sync_conf()
+            except Exception:  # noqa: BLE001
+                pass
+            return False, "не удалось перечитать BIND: %s" % err
+        path = _zone_path(domain)
+        if os.path.exists(path):
+            try:
                 os.remove(path)
-        except OSError:
-            pass
+            except OSError:
+                pass
     return True, "зона %s удалена" % domain
 
 

@@ -304,7 +304,10 @@ def totp_enable(handler, body):
         return err("код неверен — проверьте время в приложении")
     CTX.store.creds["totp_secret"] = secret
     CTX.store.creds["totp_enabled"] = True
-    CTX.store.save()
+    # 2FA хранится в admin.json, а не в state.json: store.save() писал
+    # только state и после перезапуска защита молча исчезала.
+    from .cli import _save_creds
+    _save_creds()
     CTX.store.log_action("Включена двухфакторная аутентификация (TOTP)")
     return done("двухфакторная аутентификация включена")
 
@@ -317,7 +320,8 @@ def totp_disable(handler, body):
         return err("пароль указан неверно", 400)
     CTX.store.creds["totp_enabled"] = False
     CTX.store.creds.pop("totp_secret", None)
-    CTX.store.save()
+    from .cli import _save_creds
+    _save_creds()
     CTX.store.log_action("Выключена двухфакторная аутентификация")
     return done("двухфакторная аутентификация выключена")
 
@@ -391,6 +395,7 @@ def disk_clean(handler, body):
         return done("демо: очистка «%s» выполнена" % what)
     import glob as _glob
     import shutil as _shutil
+    from ..context import run, have
     freed = ""
     if what == "apt":
         if not have("apt-get"):

@@ -229,7 +229,7 @@ def cron_read_log(command):
 
 def cron_write_system(jobs):
     if CTX.demo:
-        return
+        return True, ""
     wrap = _cronwrap_ensure()
     code, out, _ = run(["crontab", "-l"], as_root=True)
     current = out if code == 0 else ""
@@ -262,8 +262,10 @@ def cron_write_system(jobs):
     code, _out, err = run(["crontab", "-"],
                           input_text="\n".join(lines) + "\n", as_root=True)
     if code != 0:
-        CTX.store.notify("Не удалось записать crontab: %s"
-                         % (err or "код %s" % code)[:150], "error")
+        msg = (err or "код %s" % code)[:150]
+        CTX.store.notify("Не удалось записать crontab: %s" % msg, "error")
+        return False, msg
+    return True, ""
 
 
 VALID_CRON_EXPR = re.compile(

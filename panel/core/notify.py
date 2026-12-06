@@ -6,6 +6,7 @@
 """
 import json
 import smtplib
+import ssl
 import threading
 import urllib.request
 from email.message import EmailMessage
@@ -102,14 +103,18 @@ def _send_email(cfg, subject, text):
     msg["To"] = to
     msg.set_content(text)
     try:
+        # Без явного контекста smtplib использует CERT_NONE: пароль SMTP
+        # уходил бы по TLS без проверки сертификата (MITM).
+        tls_ctx = ssl.create_default_context()
         if port == 465:
             smtp = smtplib.SMTP_SSL(host, port,
-                                    timeout=config.NOTIFY_TIMEOUT)
+                                    timeout=config.NOTIFY_TIMEOUT,
+                                    context=tls_ctx)
         else:
             smtp = smtplib.SMTP(host, port, timeout=config.NOTIFY_TIMEOUT)
         try:
             if port != 25:
-                smtp.starttls()
+                smtp.starttls(context=tls_ctx)
             if cfg.get("user"):
                 smtp.login(cfg["user"], cfg.get("pass") or "")
             smtp.send_message(msg)

@@ -47,7 +47,9 @@ def dispatch_post(route, body, handler):
 
 def _match(pattern, route):
     """Паттерн с параметрами :name -> список значений или None."""
-    if pattern == route:
+    # Буквальный URL вида /api/site/:sid/... не должен попадать в
+    # exact-match: dispatch вызовет handler без sid и получит 500.
+    if ":" not in pattern and pattern == route:
         return []
     rx = re.sub(r":(\w+)", r"(\\d+)", pattern)
     m = re.match("^" + rx + "$", route)

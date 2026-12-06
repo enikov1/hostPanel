@@ -172,7 +172,7 @@ async function copySite(): Promise<void> {
   copyBusy.value = true;
   copyErr.value = '';
   try {
-    const r = await api('/api/sites/copy', { method: 'POST', body: {
+    const r = await api('/api/sites/copy', { method: 'POST', timeoutMs: 1800000, body: {
       id: copySrc.value.id,
       domain: copyDomain.value.trim().toLowerCase(),
       copy_files: copyFiles.value,
@@ -194,7 +194,7 @@ async function backupSite(id: number, domain: string): Promise<void> {
   if (backingUp.value !== null) return;
   backingUp.value = id;
   try {
-    const r = await api('/api/backups/create', { method: 'POST',
+    const r = await api('/api/backups/create', { method: 'POST', timeoutMs: 1800000,
       body: { site_ids: [id], with_db: true } });
     toast('Резервная копия создана (' + fmtSize(r.backup ? r.backup.size : 0) + ') — раздел «Резервные копии»');
   } catch (e) { toastErr(e); }

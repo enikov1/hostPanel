@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """API: бэкапы, базы данных, cron, брандмауэр, файловый менеджер."""
+import copy
 import json
 import os
 import re
@@ -39,12 +40,15 @@ def backups_restore(handler, body):
     okc, msg = backup.restore(body.get("id"), body.get("domains"))
     if okc:
         return done(msg)
-    return err(msg, 500)
+    # отсутствие архива — ошибка ввода, а не сбой сервера
+    return err(msg, 404 if "не найден" in str(msg) else 500)
 
 
 @post("/api/backups/delete")
 def backups_delete(handler, body):
-    backup.delete(body.get("id"))
+    okc, msg = backup.delete(body.get("id"))
+    if not okc:
+        return err(msg, 404)
     return done("копия удалена")
 
 
@@ -159,7 +163,7 @@ def db_charset(handler, body):
     okc, msg = db_mod.set_charset(name, preset, engine)
     if okc:
         return done(msg)
-    return err(msg, 500)
+    return err(msg, 400 if "неизвестная кодировка" in str(msg) else 500)
 
 
 @post("/api/db/delete")
@@ -398,23 +402,42 @@ def cron_save(handler, body):
         cmd = str(j.get("command") or "")
         if not cmd or len(cmd) > 500 or "\n" in cmd or "\r" in cmd:
             return err("некорректная команда")
-    st["cron"] = jobs
+    auto_expr = ssl_expr = None
     if body.get("auto") is not None:
-        expr = body.get("auto_cron") or "0 3 * * *"
-        if not services.valid_cron_expr(expr):
-            return err("некорректное расписание автобэкапа: %s" % expr)
-        st["settings"]["auto_backup_enabled"] = bool(body["auto"])
-        st["settings"]["auto_backup_cron"] = expr
+        auto_expr = body.get("auto_cron") or "0 3 * * *"
+        if not services.valid_cron_expr(auto_expr):
+            return err("некорректное расписание автобэкапа: %s" % auto_expr)
     if body.get("ssl_auto") is not None:
         ssl_expr = body.get("ssl_auto_cron") or "30 3,15 * * *"
         if not services.valid_cron_expr(ssl_expr):
             return err("некорректное расписание автопродления SSL: %s"
                        % ssl_expr)
-        st["settings"]["ssl_autorenew_enabled"] = bool(body["ssl_auto"])
-        st["settings"]["ssl_renew_cron"] = ssl_expr
+    sset = st["settings"]
+    old = {
+        "cron": copy.deepcopy(st.get("cron", [])),
+        "auto_backup_enabled": sset.get("auto_backup_enabled"),
+        "auto_backup_cron": sset.get("auto_backup_cron"),
+        "ssl_autorenew_enabled": sset.get("ssl_autorenew_enabled"),
+        "ssl_renew_cron": sset.get("ssl_renew_cron"),
+    }
+    st["cron"] = jobs
+    if auto_expr is not None:
+        sset["auto_backup_enabled"] = bool(body["auto"])
+        sset["auto_backup_cron"] = auto_expr
+    if ssl_expr is not None:
+        sset["ssl_autorenew_enabled"] = bool(body["ssl_auto"])
+        sset["ssl_renew_cron"] = ssl_expr
     # в crontab пишем ВСЕ служебные задачи (пользовательские + автобэкап +
     # автопродление SSL) — единый источник: services._cron_system_jobs
-    services.cron_write_system(services._cron_system_jobs(st))
+    okc, cerr = services.cron_write_system(
+        services._cron_system_jobs(st))
+    if not okc:
+        # не оставляем state с «сохранённым» планировщиком, которого нет
+        st["cron"] = old["cron"]
+        for k in ("auto_backup_enabled", "auto_backup_cron",
+                  "ssl_autorenew_enabled", "ssl_renew_cron"):
+            sset[k] = old[k]
+        return err("не удалось записать crontab: %s" % cerr, 500)
     return done("планировщик сохранён")
 
 
@@ -433,7 +456,8 @@ def firewall_add(handler, body):
         body.get("direction", "in"))
     if okc:
         return done("правило добавлено")
-    return err(errs, 500)
+    # некорректный порт/адрес — ошибка ввода, а не сбой сервера
+    return err(errs, 400 if "некорректн" in str(errs).lower() else 500)
 
 
 @post("/api/firewall/update")
@@ -484,6 +508,8 @@ def files_read(handler, qs):
 @post("/api/files/mkdir")
 def files_mkdir(handler, body):
     path = body.get("path", "")
+    if not isinstance(path, str) or not path:
+        return err("путь не указан")
     if not fm_allowed(os.path.join(path, "x")):
         return err("путь недоступен", 403)
     okc, e = files_mod.mkdir(path)
@@ -495,9 +521,14 @@ def files_mkdir(handler, body):
 @post("/api/files/save")
 def files_save(handler, body):
     path = body.get("path", "")
+    content = body.get("content", "")
+    if not isinstance(path, str) or not path:
+        return err("путь не указан")
+    if not isinstance(content, str):
+        return err("содержимое должно быть строкой")
     if not fm_allowed(path):
         return err("путь недоступен", 403)
-    okc, e = files_mod.save(path, body.get("content", ""))
+    okc, e = files_mod.save(path, content)
     if okc:
         return done("файл сохранён")
     return err(e, 500)
@@ -506,7 +537,8 @@ def files_save(handler, body):
 @post("/api/files/delete")
 def files_delete(handler, body):
     paths = body.get("paths", [])
-    if not isinstance(paths, list):
+    if not isinstance(paths, list) or \
+            not all(isinstance(p, str) for p in paths):
         return err("некорректный список путей")
     if len(paths) > 500:
         # UI удаляет пакетами; защита от гигантских запросов
@@ -521,7 +553,7 @@ def files_delete(handler, body):
         if not okc:
             errs.append("%s: %s" % (path, e))
     if errs:
-        return err("; ".join(errs[:5]), 500)
+        return err("; ".join(errs[:5]), 400)
     return done("удалено объектов: %d" % len(paths))
 
 
@@ -541,12 +573,17 @@ def files_exists(handler, qs):
 @post("/api/files/rename")
 def files_rename(handler, body):
     path = body.get("path", "")
+    new_name = body.get("new_name", "")
+    if not isinstance(path, str) or not path:
+        return err("путь не указан")
+    if not isinstance(new_name, str) or not new_name:
+        return err("некорректное новое имя")
     if not fm_allowed(path):
         return err("путь недоступен", 403)
-    okc, res = files_mod.rename(path, body.get("new_name", ""))
+    okc, res = files_mod.rename(path, new_name)
     if okc:
         return done("переименовано в %s" % res)
-    return err(res, 500)
+    return err(res, 400)
 
 
 @post("/api/files/move")
@@ -554,7 +591,10 @@ def files_move(handler, body):
     """Перемещение объектов в папку (drag&drop, вырезать/вставить)."""
     paths = body.get("paths", [])
     dest_dir = body.get("dest", "")
-    if not isinstance(paths, list) or not dest_dir or             not fm_allowed(dest_dir):
+    if not isinstance(paths, list) or \
+            not all(isinstance(p, str) for p in paths) or \
+            not isinstance(dest_dir, str) or not dest_dir or \
+            not fm_allowed(dest_dir):
         return err("некорректный запрос")
     errs = []
     moved = 0
@@ -568,7 +608,7 @@ def files_move(handler, body):
         else:
             errs.append("%s: %s" % (os.path.basename(path), e))
     if errs:
-        return err("; ".join(errs[:5]), 500)
+        return err("; ".join(errs[:5]), 400)
     return done("перемещено объектов: %d" % moved)
 
 
@@ -577,7 +617,10 @@ def files_copy(handler, body):
     """Копирование объектов в папку."""
     paths = body.get("paths", [])
     dest_dir = body.get("dest", "")
-    if not isinstance(paths, list) or not dest_dir or             not fm_allowed(dest_dir):
+    if not isinstance(paths, list) or \
+            not all(isinstance(p, str) for p in paths) or \
+            not isinstance(dest_dir, str) or not dest_dir or \
+            not fm_allowed(dest_dir):
         return err("некорректный запрос")
     errs = []
     copied = 0
@@ -591,13 +634,15 @@ def files_copy(handler, body):
         else:
             errs.append("%s: %s" % (os.path.basename(path), e))
     if errs:
-        return err("; ".join(errs[:5]), 500)
+        return err("; ".join(errs[:5]), 400)
     return done("скопировано объектов: %d" % copied)
 
 
 @post("/api/files/chmod")
 def files_chmod(handler, body):
     path = body.get("path", "")
+    if not isinstance(path, str) or not path:
+        return err("путь не указан")
     if not fm_allowed(path):
         return err("путь недоступен", 403)
     octal = str(body.get("octal", "644"))
@@ -612,29 +657,34 @@ def files_chmod(handler, body):
 @post("/api/files/extract")
 def files_extract(handler, body):
     path = body.get("path", "")
+    if not isinstance(path, str) or not path:
+        return err("путь не указан")
     if not fm_allowed(path):
         return err("путь недоступен", 403)
     okc, res = files_mod.extract(path)
     if okc:
         return done("распаковано в %s" % res, {"dest": res})
-    return err(res, 500)
+    return err(res, 400)
 
 
 @post("/api/files/zip")
 def files_zip(handler, body):
     paths = body.get("paths", [])
-    if not isinstance(paths, list):
+    dest = body.get("dest", "archive.zip")
+    if not isinstance(paths, list) or \
+            not all(isinstance(p, str) for p in paths):
         return err("некорректный список путей")
+    if not isinstance(dest, str) or not dest:
+        return err("некорректный путь архива")
     for p in paths:
         if not fm_allowed(p):
             return err("путь недоступен: %s" % p, 403)
-    dest = body.get("dest", "archive.zip")
     if not fm_allowed(dest):
         return err("путь недоступен", 403)
     okc, res = files_mod.zip_paths(paths, dest)
     if okc:
         return done("архив создан: %s" % res, {"dest": res})
-    return err(res, 500)
+    return err(res, 400)
 
 
 @post("/api/files/upload")
@@ -703,7 +753,25 @@ def settings_get(handler, qs):
     disk_total = sum(utils.dir_size(site_docroot_abs(s) if not CTX.demo
                                     else os.path.join(CTX.home, s["docroot"]))
                      for s in st["sites"])
-    return ok(settings=st["settings"], disk_total_sites=disk_total)
+    # Секреты не отдаём в браузер: только флаг «задан». Пустое поле при
+    # сохранении означает «не менять» (см. settings_save).
+    sset = copy.deepcopy(st["settings"])
+    notify = sset.get("notify") or {}
+    email = notify.get("email")
+    if isinstance(email, dict):
+        email["pass_set"] = bool(email.get("pass"))
+        email["pass"] = ""
+    tg = notify.get("tg")
+    if isinstance(tg, dict):
+        tg["token_set"] = bool(tg.get("token"))
+        tg["token"] = ""
+    br = sset.get("backup_remote")
+    if isinstance(br, dict):
+        br["pass_set"] = bool(br.get("pass"))
+        br["pass"] = ""
+        br["s3_secret_set"] = bool(br.get("s3_secret"))
+        br["s3_secret"] = ""
+    return ok(settings=sset, disk_total_sites=disk_total)
 
 
 @get("/api/settings/export")
@@ -728,14 +796,17 @@ def settings_import(handler, body):
 @post("/api/settings/save")
 def settings_save(handler, body):
     sset = CTX.store.data["settings"]
+    # Валидируем и меняем копию: иначе {"theme":"light","panel_port":80}
+    # отвечает 400, но theme уже изменён и сохранится следующим save().
+    new = copy.deepcopy(sset)
     if "theme" in body and body["theme"] in ("dark", "light"):
-        sset["theme"] = body["theme"]
+        new["theme"] = body["theme"]
     if "backup_retention" in body:
         try:
             v = int(body["backup_retention"])
             if not (1 <= v <= 365):
                 return err("хранение копий: 1–365")
-            sset["backup_retention"] = v
+            new["backup_retention"] = v
         except (TypeError, ValueError):
             return err("хранение копий должно быть числом")
     if "panel_port" in body:
@@ -743,7 +814,7 @@ def settings_save(handler, body):
             v = int(body["panel_port"])
             if not (1024 <= v <= 65535):
                 return err("порт: 1024–65535")
-            sset["panel_port"] = v
+            new["panel_port"] = v
         except (TypeError, ValueError):
             return err("порт должен быть числом")
     if "health_interval" in body:
@@ -751,14 +822,14 @@ def settings_save(handler, body):
             v = int(body["health_interval"])
             if not (15 <= v <= 3600):
                 return err("интервал проверок: 15–3600 сек")
-            sset["health_interval"] = v
+            new["health_interval"] = v
         except (TypeError, ValueError):
             return err("интервал проверок должен быть числом")
     if "fm_restricted" in body:
-        sset["fm_restricted"] = bool(body["fm_restricted"])
+        new["fm_restricted"] = bool(body["fm_restricted"])
     if isinstance(body.get("password_policy"), dict):
         src = body["password_policy"]
-        cur = sset.setdefault("password_policy", {})
+        cur = new.setdefault("password_policy", {})
         try:
             ml = int(src.get("min_len", cur.get("min_len", 10)))
         except (TypeError, ValueError):
@@ -769,7 +840,7 @@ def settings_save(handler, body):
         for k in ("upper", "digit", "special"):
             if k in src:
                 cur[k] = bool(src[k])
-        sset["password_policy"] = cur
+        new["password_policy"] = cur
     if "panel_allow_ips" in body:
         import ipaddress
         raw = body.get("panel_allow_ips") or []
@@ -791,18 +862,18 @@ def settings_save(handler, body):
             text = str(net)
             if text not in nets:
                 nets.append(text)
-        sset["panel_allow_ips"] = nets
+        new["panel_allow_ips"] = nets
     if "expert_mode" in body:
-        sset["expert_mode"] = bool(body["expert_mode"])
+        new["expert_mode"] = bool(body["expert_mode"])
     # эти галочки раньше не сохранялись вовсе: UI показывал «сохранено»,
     # а после перезагрузки значения возвращались к false
     if "weekly_report_enabled" in body:
-        sset["weekly_report_enabled"] = bool(body["weekly_report_enabled"])
+        new["weekly_report_enabled"] = bool(body["weekly_report_enabled"])
     if "public_status" in body:
-        sset["public_status"] = bool(body["public_status"])
+        new["public_status"] = bool(body["public_status"])
     if isinstance(body.get("notify"), dict):
         src = body["notify"]
-        cur = sset.setdefault("notify", {})
+        cur = new.setdefault("notify", {})
         cur.setdefault("email", {})
         cur.setdefault("tg", {})
         for k in ("enabled", "host", "port", "user", "pass", "from", "to"):
@@ -812,34 +883,47 @@ def settings_save(handler, body):
                     cur["email"][k] = bool(v)
                 elif k == "port":
                     cur["email"][k] = int(v) if str(v).isdigit() else 587
+                elif k == "pass":
+                    # пусто = не менять сохранённый пароль
+                    if str(v or ""):
+                        cur["email"][k] = str(v)
                 else:
                     cur["email"][k] = str(v or "")
         for k in ("enabled", "token", "chat"):
             if k in (src.get("tg") or {}):
                 v = src["tg"][k]
-                cur["tg"][k] = bool(v) if k == "enabled" else str(v or "")
+                if k == "enabled":
+                    cur["tg"][k] = bool(v)
+                elif k == "token":
+                    if str(v or ""):
+                        cur["tg"][k] = str(v)
+                else:
+                    cur["tg"][k] = str(v or "")
         if "security" in src:
             cur["security"] = {"enabled": bool(
                 (src.get("security") or {}).get("enabled"))}
-        CTX.store.save()
     # события уведомлений приходят отдельным ключом notify_events
     # (на верхнем уровне — чтобы работало и без блока notify)
     if isinstance(body.get("notify_events"), dict):
-        cur = sset.setdefault("notify", {})
+        cur = new.setdefault("notify", {})
         allowed = set(notify_mod.EVENTS)
         merged = dict(cur.get("events") or {})
         merged.update({k: bool(v) for k, v in
                        body["notify_events"].items() if k in allowed})
         cur["events"] = merged
-        CTX.store.save()
-    # еженедельный отчёт живёт в системном cron — обновляем его сразу,
-    # иначе галочка включалась, а задание не появлялось
+    # еженедельный отчёт живёт в системном cron: обновляем его ДО
+    # применения настроек, иначе UI сохранит галочку без задания.
     if "weekly_report_enabled" in body:
-        try:
-            from ..core import services as _svc
-            _svc.cron_write_system(_svc._cron_system_jobs(CTX.store.data))
-        except Exception as e:  # noqa: BLE001
-            utils.log("weekly report cron: %s" % e)
+        from ..core import services as _svc
+        tmp_data = dict(CTX.store.data)
+        tmp_data["settings"] = new
+        okc, cerr = _svc.cron_write_system(
+            _svc._cron_system_jobs(tmp_data))
+        if not okc:
+            return err("не удалось обновить cron: %s" % cerr, 500)
+    # Все поля проверены — только теперь применяем к реальному state.
+    sset.clear()
+    sset.update(new)
     return done("настройки сохранены")
 
 

@@ -15,6 +15,12 @@ from .api import general, sites, system, manage, mail, cli, swset, panelupd, cld
 
 PANEL_HOME_ = ""
 
+# Пока пароль временный/сброшенный, браузерной сессии разрешены только
+# вход, смена пароля и выход. Иначе известный admin/admin (или временный
+# пароль из консоли) давал бы полный API, включая /api/exec (root).
+MUST_CHANGE_GET = {"/api/me", "/api/notifications"}
+MUST_CHANGE_POST = {"/api/password/change", "/api/logout"}
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "HostPanel/" + config.VERSION
@@ -50,7 +56,9 @@ class Handler(BaseHTTPRequestHandler):
         if renew:
             self._renew_cookie = ""
             headers = dict(headers or {})
-            headers.setdefault("Set-Cookie", auth.cookie_header(renew))
+            headers.setdefault("Set-Cookie", auth.cookie_header(
+                renew, secure=(self.headers.get("X-Forwarded-Proto", "")
+                               .lower() == "https")))
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -75,8 +83,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(size))
+        # имя приходит из файловой системы/архива: CR/LF и кавычки
+        # нельзя пускать в заголовок (response splitting)
+        safe_name = str(name).replace("\r", "").replace("\n", "") \
+            .replace('"', "'")
         self.send_header("Content-Disposition",
-                         'attachment; filename="%s"' % name)
+                         'attachment; filename="%s"' % safe_name)
         self.end_headers()
         with open(path, "rb") as f:
             while True:
@@ -247,6 +259,10 @@ class Handler(BaseHTTPRequestHandler):
         if not token and not is_cli:
             return self.send_json({"ok": False, "error": "требуется вход"},
                                   401)
+        if self._must_change_blocked(route, is_cli):
+            return self.send_json(
+                {"ok": False, "must_change_password": True,
+                 "error": "сначала смените временный пароль"}, 403)
         if route == "/api/backup/download":
             return self._backup_download(qs)
         if route == "/api/files/download":
@@ -286,6 +302,10 @@ class Handler(BaseHTTPRequestHandler):
         if not is_cli and route not in ("/api/logout",):
             if not self._csrf_ok(token):
                 return self.send_json({"ok": False, "error": "CSRF"}, 403)
+        if self._must_change_blocked(route, is_cli):
+            return self.send_json(
+                {"ok": False, "must_change_password": True,
+                 "error": "сначала смените временный пароль"}, 403)
         # upload шлёт multipart — JSON не парсим
         if route in ("/api/files/upload", "/api/db/import",
                      "/api/sites/import"):
@@ -315,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         from .core import services
         svcs = services.detect_services()
         active = len([s for s in svcs if s.get("state") == "active"])
-        sites = CTX.store.data.get("sites", [])
+        site_rows = CTX.store.data.get("sites", [])
         import time as _t
         uptime = 0
         try:
@@ -328,7 +348,8 @@ class Handler(BaseHTTPRequestHandler):
             "version": config.VERSION,
             "uptime_sec": int(uptime),
             "services_active": active, "services_total": len(svcs),
-            "sites_enabled": len([s for s in sites if s.get("enabled")]),
+            "sites_enabled": len([s for s in site_rows
+                                  if s.get("enabled")]),
             "ts": utils.now_str()})
 
     # -- CSRF -------------------------------------------------------------------
@@ -351,6 +372,21 @@ class Handler(BaseHTTPRequestHandler):
         # за прокси на нестандартном порту Host может приходить без порта
         # (nginx $host) при Origin с портом — сравниваем имена хостов
         return ohost.split(":")[0] == host.split(":")[0]
+
+    def _must_change_blocked(self, route, is_cli):
+        """Серверный gate временного пароля.
+
+        В demo-режиме не мешаем локальным тестам; в рабочем режиме
+        сессия с must_change_password не получает ничего, кроме смены
+        пароля/выхода/своего профиля.
+        """
+        if CTX.demo or is_cli:
+            return False
+        if not CTX.store.creds.get("must_change_password"):
+            return False
+        allowed = MUST_CHANGE_GET if self.command == "GET" \
+            else MUST_CHANGE_POST
+        return route not in allowed
 
     # -- скачивание -----------------------------------------------------------
     def _backup_download(self, qs):
@@ -455,7 +491,9 @@ class Handler(BaseHTTPRequestHandler):
             _th.Thread(target=_sec_note, daemon=True).start()
         token = auth.new_session(CTX.store.creds["login"], ip,
                                  self.headers.get("User-Agent", ""))
-        cookie = auth.cookie_header(token)
+        cookie = auth.cookie_header(
+            token, secure=(self.headers.get("X-Forwarded-Proto", "")
+                           .lower() == "https"))
         utils.log("Вход администратора с %s" % ip)
         CTX.store.log_action("Вход администратора с %s" % ip)
         # вход со стандартным паролем admin — потребовать смену

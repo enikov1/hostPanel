@@ -28,6 +28,7 @@ function svcFallback(name: string): string {
 }
 
 const d = ref<OverviewData | null>(null);
+const loadError = ref('');
 const cpuCanvas = ref<HTMLCanvasElement | null>(null);
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -93,9 +94,11 @@ async function load(first = false): Promise<void> {
   try {
     const r = await api('/api/overview');
     d.value = r;
+    loadError.value = '';
     await nextTick();
     drawChart();
   } catch (e) {
+    loadError.value = (e as Error).message || String(e);
     if (first) toastErr(e); /* поллинг уже идёт — ошибки тихо */
   } finally { inFlight = false; }
 }
@@ -202,8 +205,15 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
 
 <template>
   <div v-table>
-    <PageLoader v-if="!d" text="Собираем состояние сервера…" />
-    <template v-else>
+    <PageLoader v-if="!d && !loadError" text="Собираем состояние сервера…" />
+    <div v-else-if="!d && loadError" class="empty">
+      Не удалось получить состояние сервера: {{ loadError }}
+      <button class="btn sm" style="margin-left:8px" @click="load(true)">Повторить</button>
+    </div>
+    <template v-if="d">
+      <div v-if="loadError" class="notice err" style="margin-bottom:12px">
+        Не удалось обновить данные: {{ loadError }} — показаны последние известные.
+      </div>
       <!-- чек-лист «Первые шаги» -->
       <div v-if="qsLeft === 0" class="notice ok" style="margin-bottom:16px">
         <UiIcon name="check" :size="15" />

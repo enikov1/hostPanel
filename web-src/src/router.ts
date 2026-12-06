@@ -116,7 +116,8 @@ const routes: RouteRecordRaw[] = [
     meta: { t: 'Брандмауэр', d: 'Какие порты открыты наружу' } },
   { path: '/terminal', name: 'term',
     component: () => import('./views/TermView.vue'),
-    meta: { t: 'Командная строка', d: 'Для опытных: команды прямо на сервере' } },
+    meta: { t: 'Командная строка', d: 'Для опытных: команды прямо на сервере',
+            expert: true } },
   { path: '/settings', name: 'settings',
     component: () => import('./views/SettingsView.vue'),
     meta: { t: 'Настройки', d: 'Пароль, тема и параметры панели' } },
@@ -132,8 +133,11 @@ export const router = createRouter({
 /** Идёт загрузка раздела (ленивый chunk / навигация) — для индикатора. */
 export const routeLoading = ref(false);
 
-router.beforeEach(() => {
+router.beforeEach((to) => {
   routeLoading.value = true;
+  // «Простой» режим скрывает экспертные разделы не только из меню,
+  // но и от прямого перехода по URL (например, /terminal).
+  if (to.meta.expert && !me.expert) return { path: '/' };
   return true;
 });
 router.afterEach(() => {

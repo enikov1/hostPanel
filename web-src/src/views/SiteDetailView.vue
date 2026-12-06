@@ -78,6 +78,9 @@ function setTab(t: string): void {
 }
 
 const siteId = computed(() => Number(route.params.id));
+// номер последней загрузки: поздний ответ после ухода со страницы не
+// должен перетирать состояние и уводить на /sites
+let loadGen = 0;
 
 function applyQueryTab(): void {
   const q = route.query.tab;
@@ -91,20 +94,27 @@ function applyQueryTab(): void {
 async function load(silent = false): Promise<void> {
   // silent=true (после «Сохранить») не размонтирует вкладки и не показывает
   // «Загрузка…» — иначе локальное состояние вкладок терялось
+  const gen = ++loadGen;
+  const wantId = siteId.value;
   if (!silent) loaded.value = false;
   loadErr.value = '';
   let d: any;
   try {
     d = await api('/api/sites');
   } catch (e) {
+    if (gen !== loadGen) return;
     loadErr.value = (e as Error).message || String(e);
     toastErr(e);
     return;
   }
+  if (gen !== loadGen) return;
   // метаданные PHP не критичны для карточки: их сбой не должен скрывать сайт
   const phpData = await api('/api/php').catch(() => ({ versions: {} }));
-  const found = (d.sites || []).find((s: Site) => s.id === siteId.value);
+  if (gen !== loadGen) return;
+  const found = (d.sites || []).find((s: Site) => s.id === wantId);
   if (!found) {
+    // карточку закрыли/перешли в другой раздел — не редиректим пользователя
+    if (route.name !== 'site' || siteId.value !== wantId) return;
     toast('Сайт не найден — обновите список сайтов', 'warn');
     void router.replace('/sites');
     return;
@@ -152,7 +162,10 @@ watch(() => route.params.id, (v, old) => {
   }
 });
 
-onBeforeUnmount(() => { if (flashTimer) clearTimeout(flashTimer); });
+onBeforeUnmount(() => {
+  loadGen++;  // поздние ответы load() больше не применяются
+  if (flashTimer) clearTimeout(flashTimer);
+});
 </script>
 
 <template>

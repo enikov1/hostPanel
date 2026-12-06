@@ -188,6 +188,9 @@ def list_dbs(engine="mysql"):
 def create(name, user, password, engine="mysql", charset=""):
     engine = engine or "mysql"
     if CTX.demo:
+        if any(d.get("name") == name
+               for d in CTX.store.data.setdefault("dbs", [])):
+            return False, "база %s уже существует" % name
         CTX.store.data.setdefault("dbs", []).append(
             {"id": int(utils.now_str().replace("-", "").replace(" ", "")
                        .replace(":", "")[-9:]), "name": name, "user": user,
@@ -199,14 +202,29 @@ def create(name, user, password, engine="mysql", charset=""):
                        "«Установка ПО»" % engine_name(engine))
     # имена уже валидированы (только [a-z0-9_]); пароль экранируем
     if engine == "mysql":
+        # Повторный create не должен молча менять пароль существующего
+        # пользователя: это ломает уже работающее приложение.
+        code, out, err = run(
+            ["mysql", "-N", "-B", "-e",
+             "SELECT CONCAT('db:', SCHEMA_NAME) FROM "
+             "information_schema.SCHEMATA WHERE SCHEMA_NAME='%s'; "
+             "SELECT CONCAT('user:', User) FROM mysql.user "
+             "WHERE User='%s' LIMIT 1;"
+             % (name, user)], timeout=30, as_root=True)
+        if code != 0:
+            return False, (err or "не удалось подключиться к MySQL").strip()
+        found = {x.strip() for x in (out or "").splitlines() if x.strip()}
+        if "db:" + name in found:
+            return False, "база %s уже существует" % name
+        if "user:" + user in found:
+            return False, ("пользователь %s уже существует — выберите "
+                           "другое имя (пароль не изменён)" % user)
         safe_pw = password.replace("\\", "\\\\").replace("'", "\\'")
-        sql = ("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 "
+        sql = ("CREATE DATABASE `%s` CHARACTER SET utf8mb4 "
                "COLLATE utf8mb4_unicode_ci;\n"
-               "CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY "
-               "'%s';\n"
-               "ALTER USER '%s'@'localhost' IDENTIFIED BY '%s';\n"
+               "CREATE USER '%s'@'localhost' IDENTIFIED BY '%s';\n"
                "GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';\n"
-               "FLUSH PRIVILEGES;" % (name, user, safe_pw, user, safe_pw,
+               "FLUSH PRIVILEGES;" % (name, user, safe_pw,
                                       name, user))
         code, _, err = run(["mysql"], timeout=60, input_text=sql,
                            as_root=True)

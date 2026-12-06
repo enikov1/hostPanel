@@ -50,49 +50,43 @@ def main():
 
     if args.ssl_renew:
         home = args.home or config.DEFAULT_HOME
-        # flock на весь цикл «прочитал state — изменил — записал»:
-        # без него cron-процесс затирает изменения работающей панели
-        from .state import _Flock
-        with _Flock(home):
-            set_context(False, home, Store(home, demo=False))
-            from .core import ssl as ssl_mod
-            try:
-                ssl_mod.renew_all()
-            except Exception as e:  # noqa: BLE001
-                utils.log("Проверка SSL провалилась: %s" % e)
-                raise SystemExit(1)
-            utils.log("Проверка/продление SSL-сертификатов завершено")
+        # Долгий certbot не держит flock: Store.save() берёт короткую
+        # блокировку и сливает изменения с работающей панелью.
+        set_context(False, home, Store(home, demo=False))
+        from .core import ssl as ssl_mod
+        try:
+            ssl_mod.renew_all()
+        except Exception as e:  # noqa: BLE001
+            utils.log("Проверка SSL провалилась: %s" % e)
+            raise SystemExit(1)
+        utils.log("Проверка/продление SSL-сертификатов завершено")
         return
 
     if args.weekly_report:
         home = args.home or config.DEFAULT_HOME
-        from .state import _Flock
-        with _Flock(home):
-            set_context(False, home, Store(home, demo=False))
-            from .core.report import weekly_report
-            try:
-                weekly_report()
-            except Exception as e:  # noqa: BLE001
-                utils.log("Еженедельный отчёт провалился: %s" % e)
-                raise SystemExit(1)
-            utils.log("Еженедельный отчёт отправлен")
+        set_context(False, home, Store(home, demo=False))
+        from .core.report import weekly_report
+        try:
+            weekly_report()
+        except Exception as e:  # noqa: BLE001
+            utils.log("Еженедельный отчёт провалился: %s" % e)
+            raise SystemExit(1)
+        utils.log("Еженедельный отчёт отправлен")
         return
 
     if args.cron_backup:
         home = args.home or config.DEFAULT_HOME
-        from .state import _Flock
-        with _Flock(home):
-            set_context(False, home, Store(home, demo=False))
-            from .core import backup
-            try:
-                meta = backup.create(None, True)
-            except Exception as e:  # noqa: BLE001 — сообщаем и выходим
-                utils.log("Автобэкап провалился: %s" % e)
-                _notify_backup(None, str(e))
-                raise SystemExit(1)
-            utils.log("Автобэкап завершён: %s (%s)"
-                      % (meta["file"], utils.human_size(meta["size"])))
-            _notify_backup(meta, "")
+        set_context(False, home, Store(home, demo=False))
+        from .core import backup
+        try:
+            meta = backup.create(None, True)
+        except Exception as e:  # noqa: BLE001 — сообщаем и выходим
+            utils.log("Автобэкап провалился: %s" % e)
+            _notify_backup(None, str(e))
+            raise SystemExit(1)
+        utils.log("Автобэкап завершён: %s (%s)"
+                  % (meta["file"], utils.human_size(meta["size"])))
+        _notify_backup(meta, "")
         return
 
     demo = args.demo or not CTX.is_root

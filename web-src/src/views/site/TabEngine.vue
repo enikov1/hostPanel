@@ -79,7 +79,12 @@ async function load(): Promise<void> {
     running.value = cldRunning || !!d.running;
     log.value = cldRunning ? (c.log || []) : (d.log || []);
     error.value = (cldRunning ? c.error : d.error) || '';
-  } catch (e) { /* тихо */ }
+  } catch (e) {
+    // Не притворяемся, что движков нет: иначе UI предлагает установку
+    // поверх уже работающего сайта (с очисткой корня).
+    error.value = 'не удалось загрузить статус движков: ' +
+      ((e as Error).message || String(e));
+  }
   loading.value = false;
 }
 

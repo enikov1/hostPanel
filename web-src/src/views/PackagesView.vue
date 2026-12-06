@@ -31,6 +31,7 @@ const kinds = computed<Record<string, Upg[]>>(() => {
 });
 
 async function load(): Promise<void> {
+  pageState.value = 'loading';
   let d: any;
   try { d = await api('/api/packages'); }
   catch (e) { pageState.value = 'fail'; toastErr(e); return; }
@@ -175,6 +176,10 @@ function installPhpModules(): Promise<void> {
 <template>
   <div v-table>
     <div v-if="pageState === 'loading'" class="empty loading">Загрузка…</div>
+    <div v-else-if="pageState === 'fail'" class="empty">
+      Не удалось загрузить пакеты и обновления.
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
     <template v-else-if="pageState === 'ok'">
       <div class="toolbar">
         <button class="btn" @click="aptUpdate()">

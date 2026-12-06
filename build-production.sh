@@ -26,14 +26,22 @@ PROD="$ROOT/production"
 # ---------- версия ----------
 VER="$(cat "$ROOT/VERSION" | tr -d '[:space:]')"
 CFG_VER="$(grep -oE 'VERSION = "[^"]+"' "$ROOT/panel/config.py" | grep -oE '[0-9]+[0-9.]*')"
-if [ "$VER" != "$CFG_VER" ]; then
-    echo "ОШИБКА: VERSION ($VER) != panel/config.py ($CFG_VER) — синхронизируйте версии перед сборкой" >&2
+WEB_VER="$(cat "$VUE/VERSION" 2>/dev/null | tr -d '[:space:]')"
+PKG_VER="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$VUE/package.json" | head -1 | grep -oE '[0-9]+[0-9.]*')"
+if [ "$VER" != "$CFG_VER" ] || [ "$VER" != "$WEB_VER" ] || \
+        [ "$VER" != "$PKG_VER" ]; then
+    echo "ОШИБКА: версии не совпадают: VERSION=$VER config=$CFG_VER web=$WEB_VER package=$PKG_VER" >&2
+    echo "синхронизируйте VERSION, web-src/VERSION, panel/config.py и package.json" >&2
     exit 1
 fi
 echo "==> HostPanel v$VER — сборка production"
 
 # ---------- 1. фронтенд ----------
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
+    if [ ! -d "$VUE/node_modules" ]; then
+        echo "==> Установка зависимостей фронтенда (npm ci)"
+        (cd "$VUE" && npm ci)
+    fi
     echo "==> Сборка фронтенда (vue-src: npm run build)"
     (cd "$VUE" && npm run build)
 else
@@ -43,6 +51,13 @@ if [ ! -f "$VUE/dist/index.html" ]; then
     echo "ОШИБКА: нет vue-src/dist/index.html — сначала соберите фронтенд" >&2
     exit 1
 fi
+# index.html должен ссылаться на реально существующие ассеты
+while read -r asset; do
+    [ -f "$VUE/dist/$asset" ] || {
+        echo "ОШИБКА: dist/index.html ссылается на отсутствующий $asset" >&2
+        exit 1
+    }
+done < <(grep -oE 'assets/[A-Za-z0-9._-]+' "$VUE/dist/index.html" | sort -u)
 
 # ---------- 2. очистка и сборка production ----------
 echo "==> Сборка $PROD"

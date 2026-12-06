@@ -58,7 +58,7 @@ async function save(): Promise<void> {
              hint="Нажмите «сгенерировать» — создастся надёжный пароль. Скопируйте его и сохраните в надёжном месте." />
     <div class="field">
       <label>Повторите пароль</label>
-      <input v-model="repeat" type="text" class="mono" placeholder="введите пароль ещё раз">
+      <input v-model="repeat" type="password" class="mono" placeholder="введите пароль ещё раз">
     </div>
     <template #footer>
       <button class="btn primary" :disabled="busy" @click="save">

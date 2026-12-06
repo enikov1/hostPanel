@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 
 from .. import utils
-from ..context import CTX, STATE_LOCK, run, have
+from ..context import CTX, STATE_LOCK, run, have, state_unlocked
 
 
 def create(site_ids=None, with_db=True, include_mail=False):
@@ -75,22 +75,31 @@ def create(site_ids=None, with_db=True, include_mail=False):
                     json.dump(manifest, f, ensure_ascii=False)
             else:
                 shutil.rmtree(pg_dir, ignore_errors=True)
-        with tarfile.open(path, "w:gz") as tar:
-            for s in sites:
-                root = os.path.join(store.home, s["docroot"]) if CTX.demo \
-                    else s["docroot"]
-                if os.path.isdir(root):
-                    tar.add(root, arcname=os.path.join("www", s["domain"]))
-            if sql_path and os.path.exists(sql_path):
-                tar.add(sql_path, arcname="databases.sql")
-            pg_dir = os.path.join(tmp, "pg")
-            if os.path.isdir(pg_dir):
-                tar.add(pg_dir, arcname="databases-pg")
-            # почта: только письма и Maildir; пароли/карты не перезаписываем
-            if include_mail and not CTX.demo and os.path.isdir("/var/vmail"):
-                tar.add("/var/vmail", arcname="mail/vmail")
-                mail_dumped = True
-            tar.add(store.path, arcname="state.json")
+        # Архив содержит state.json и дампы БД: создаём его сразу 0600,
+        # иначе до os.chmod() он какое-то время читается локальными
+        # пользователями (umask 022 → 0644).
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # tar всех сайтов может идти минутами — не держим lock панели
+        with state_unlocked():
+            with os.fdopen(fd, "wb") as raw:
+                with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+                    for s in sites:
+                        root = os.path.join(store.home, s["docroot"]) \
+                            if CTX.demo else s["docroot"]
+                        if os.path.isdir(root):
+                            tar.add(root, arcname=os.path.join(
+                                "www", s["domain"]))
+                    if sql_path and os.path.exists(sql_path):
+                        tar.add(sql_path, arcname="databases.sql")
+                    pg_dir = os.path.join(tmp, "pg")
+                    if os.path.isdir(pg_dir):
+                        tar.add(pg_dir, arcname="databases-pg")
+                    # почта: только письма и Maildir; пароли/карты не пишем
+                    if include_mail and not CTX.demo and \
+                            os.path.isdir("/var/vmail"):
+                        tar.add("/var/vmail", arcname="mail/vmail")
+                        mail_dumped = True
+                    tar.add(store.path, arcname="state.json")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     try:
@@ -156,6 +165,7 @@ def restore(bid, target_domains=None):
                 tar.extractall(tmp, members=members)
         restored = []
         errors = []
+        old_sites = []
         www = os.path.join(tmp, "www")
         if os.path.isdir(www):
             for dom in os.listdir(www):
@@ -177,15 +187,17 @@ def restore(bid, target_domains=None):
                 shutil.rmtree(old, ignore_errors=True)
                 try:
                     shutil.copytree(src, staging)
-                    if os.path.isdir(dst):
+                    had_old = os.path.isdir(dst)
+                    if had_old:
                         os.rename(dst, old)  # старую папку пока не удаляем
                     try:
                         os.rename(staging, dst)
                     except OSError:
-                        if os.path.isdir(old):  # откат: вернуть старую папку
-                            os.rename(old, dst)
+                        if had_old and os.path.isdir(old):
+                            os.rename(old, dst)  # откат: вернуть старую
                         raise
-                    shutil.rmtree(old, ignore_errors=True)
+                    # old удалим только после успешного импорта БД
+                    old_sites.append((dst, old if had_old else ""))
                     if not CTX.demo:
                         run(["chown", "-R", "www-data:www-data", dst],
                             timeout=300, as_root=True)
@@ -193,6 +205,7 @@ def restore(bid, target_domains=None):
                 except (OSError, shutil.Error) as e:
                     shutil.rmtree(staging, ignore_errors=True)
                     errors.append("%s: %s" % (dom, str(e)[:120]))
+        db_failed = False
         sql = os.path.join(tmp, "databases.sql")
         if os.path.exists(sql) and not CTX.demo and have("mysql"):
             with open(sql, encoding="utf-8") as f:
@@ -201,6 +214,7 @@ def restore(bid, target_domains=None):
                 code, _out, err = run(
                     ["mysql"], timeout=600, input_text=f.read(), as_root=True)
             if code != 0:
+                db_failed = True
                 errors.append("БД не восстановлена: %s"
                               % ((err or "код %s" % code)[:150])[:200])
         # PostgreSQL: manifest из дампа, по одной базе
@@ -237,13 +251,29 @@ def restore(bid, target_domains=None):
                      "psql -v ON_ERROR_STOP=1 -d %s" % shlex.quote(db)],
                     timeout=900, input_text=sql_text)
                 if code != 0:
+                    db_failed = True
                     errors.append("PostgreSQL %s: %s"
                                   % (db, (err or "ошибка psql")[:150]))
                 else:
                     restored.append("PG:" + db)
+        if db_failed:
+            # файлы сайтов уже заменены; возвращаем старые версии, чтобы
+            # не оставить сайт на новом коде с невосстановленной БД
+            for dst, old in reversed(old_sites):
+                if old and os.path.isdir(old):
+                    shutil.rmtree(dst, ignore_errors=True)
+                    try:
+                        os.rename(old, dst)
+                    except OSError as e:
+                        errors.append("откат %s: %s" % (dst, str(e)[:120]))
+                elif not old:
+                    shutil.rmtree(dst, ignore_errors=True)
+            old_sites = []
+            errors.append("файлы сайтов возвращены в прежнее состояние "
+                          "из-за ошибки восстановления БД")
         # Почта: файлы писем добавляются в /var/vmail, не удаляя новые
         mail_dir = os.path.join(tmp, "mail", "vmail")
-        if os.path.isdir(mail_dir) and not CTX.demo:
+        if not db_failed and os.path.isdir(mail_dir) and not CTX.demo:
             try:
                 os.makedirs("/var/vmail", exist_ok=True)
                 shutil.copytree(mail_dir, "/var/vmail", dirs_exist_ok=True)
@@ -252,6 +282,11 @@ def restore(bid, target_domains=None):
                 restored.append("почта")
             except (OSError, shutil.Error) as e:
                 errors.append("почта: %s" % str(e)[:150])
+        # БД восстановлена (или её не было) — старые папки больше не нужны
+        for _dst, old in old_sites:
+            if old:
+                shutil.rmtree(old, ignore_errors=True)
+        old_sites = []
         store.notify("Восстановлено из копии %s: %s"
                      % (meta["created"], ", ".join(restored) or "ничего"))
         if errors:
@@ -273,7 +308,8 @@ def delete(bid):
             pass
         store.data["backups"].remove(meta)
         store.save()
-    return True, ""
+        return True, ""
+    return False, "копия не найдена"
 
 
 # ------------------------------------------------- удалённое хранилище ----
@@ -364,7 +400,8 @@ def _remote_validate(body):
     proto = str(body.get("proto") or "ftps").lower()
     if proto not in ("ftp", "ftps"):
         return None, "протокол: ftp или ftps"
-    if kind in ("ftp", "ftps"):
+    if "proto" not in body and kind in ("ftp", "ftps"):
+        # старые клиенты присылали только kind
         proto = kind
     host = str(body.get("host") or "").strip()
     if not host and not enabled:

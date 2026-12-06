@@ -21,6 +21,8 @@ function svcFallback(name: string): string {
 }
 
 const services = ref<SvcInfo[]>([]);
+const loaded = ref(false);
+const loadError = ref('');
 const activeCount = computed(() =>
   services.value.filter((s) => s.state === 'active').length);
 
@@ -35,11 +37,13 @@ function relTxt(s: SvcInfo): string {
 }
 
 async function load(): Promise<void> {
+  loadError.value = '';
   try {
     const d = await api('/api/services');
     services.value = d.services || [];
+    loaded.value = true;
   } catch (e) {
-    services.value = [];
+    loadError.value = (e as Error).message || String(e);
     toastErr(e);
   }
 }
@@ -94,9 +98,17 @@ onMounted(() => { void load(); });
 
 <template>
   <div v-table>
+    <div v-if="loadError" class="notice err" style="margin-bottom:10px">
+      Не удалось загрузить службы: {{ loadError }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
+    <div v-else-if="!loaded" class="notice info" style="margin-bottom:10px">
+      Проверяю состояние служб…
+    </div>
     <div class="toolbar">
       <span class="muted" style="font-size:13px">
-        Работают: <b>{{ activeCount }}</b> из {{ services.length }}</span>
+        Работают: <b>{{ loaded ? activeCount : '—' }}</b>
+        из {{ loaded ? services.length : '—' }}</span>
     </div>
     <div class="card" style="padding:6px 10px">
       <div class="twrap"><table>

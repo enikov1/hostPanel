@@ -68,7 +68,8 @@ def mail_box_remove(handler, body):
 def mail_box_test(handler, body):
     okc, msg = mail_core.test_delivery(str(body.get("email") or ""))
     if not okc:
-        return err(msg, 500)
+        # некорректный адрес — 400, сбой отправки — 500
+        return err(msg, 400 if "некорректн" in str(msg).lower() else 500)
     return done(msg)
 
 
@@ -149,6 +150,8 @@ def _dig_txt(name):
 def mail_dns(handler, qs):
     """Готовые DNS-записи (SPF/DMARC/DKIM) + текущие значения домена."""
     domain = (qs.get("domain", [""])[0] or "").strip().lower()
+    if not utils.valid_domain(domain):
+        return err("некорректный домен")
     from ..context import run as _run
     code, out, _ = _run(["hostname", "-I"], timeout=10)
     server_ip = next((x for x in (out or "").split() if ":" not in x), "")
@@ -211,26 +214,27 @@ def mail_dkim_generate(handler, body):
     key = os.path.join(d, "%s.default.key" % domain)
     txt = os.path.join(d, "%s.default.txt" % domain)
     if have("opendkim-genkey"):
-        code, _o, err = run(["opendkim-genkey", "-b", "1024", "-d", domain,
-                             "-s", "default", "-D", d], timeout=60,
-                            as_root=True)
+        code, _o, errtxt = run(["opendkim-genkey", "-b", "1024", "-d", domain,
+                                "-s", "default", "-D", d], timeout=60,
+                               as_root=True)
         if code == 0 and os.path.exists(os.path.join(d, "default.private")):
             os.replace(os.path.join(d, "default.private"), key)
             os.replace(os.path.join(d, "default.txt"), txt)
     if not os.path.exists(key):
         # fallback: openssl
-        code, _o, err = run(["openssl", "genrsa", "-out", key, "1024"],
-                            timeout=60, as_root=True)
+        code, _o, errtxt = run(["openssl", "genrsa", "-out", key, "1024"],
+                               timeout=60, as_root=True)
         if code != 0:
-            return err("не удалось сгенерировать ключ: %s" % (err or "")[:150])
+            return err("не удалось сгенерировать ключ: %s"
+                       % (errtxt or "")[:150])
     if not os.path.exists(txt):
-        code, pub, err = run(["/bin/sh", "-c",
-                              "openssl rsa -in '%s' -pubout -outform DER "
-                              "2>/dev/null | base64 -w0" % key],
-                             timeout=30)
+        code, pub, errtxt = run(["/bin/sh", "-c",
+                                 "openssl rsa -in '%s' -pubout -outform DER "
+                                 "2>/dev/null | base64 -w0" % key],
+                                timeout=30)
         if code != 0 or not (pub or "").strip():
             return err("не удалось вычислить публичную часть: %s"
-                       % (err or "")[:150])
+                       % (errtxt or "")[:150])
         value = "v=DKIM1; k=rsa; p=%s" % pub.strip()
         with open(txt, "w", encoding="utf-8") as f:
             f.write(value)

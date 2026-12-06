@@ -63,6 +63,7 @@ function setFilter(f: string): void {
 }
 
 async function load(): Promise<void> {
+  loading.value = true;
   try {
     const d = await api('/api/db');
     engines.value = d.engines || [];
@@ -467,7 +468,9 @@ async function dbSqlRun(): Promise<void> {
   const db = sqlDb.value;
   const sql = sqlText.value.trim();
   if (!sql) { toast('пустой запрос', 'warn'); return; }
-  if (/^(DROP|TRUNCATE|DELETE|UPDATE|ALTER|RENAME)\b/i.test(sqlHead(sql))) {
+  // Проверяем весь текст, а не только начало: SELECT 1; DROP TABLE ...
+  // иначе деструктивная часть выполняется без подтверждения.
+  if (/\b(DROP|TRUNCATE|DELETE|UPDATE|ALTER|RENAME)\b/i.test(sql)) {
     confirmDlg('Опасная операция',
       'Запрос «' + sql.slice(0, 80) + '» изменяет или удаляет данные. Выполнить?',
       () => { void dbSqlExec(db, sql); });
@@ -502,6 +505,11 @@ function dbDel(name: string, engine: string): void {
 <template>
   <div v-table>
     <div v-if="loading" class="empty loading">Загрузка…</div>
+
+    <div v-else-if="failed" class="empty">
+      Не удалось загрузить базы данных.
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
 
     <!-- ни одной установленной СУБД -->
     <template v-else-if="!failed && !avail.length">

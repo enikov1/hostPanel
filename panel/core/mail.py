@@ -11,6 +11,7 @@
 
 Все операции идемпотентны и выполняются от root (рабочий режим панели).
 """
+import copy
 import os
 import re
 import shutil
@@ -707,10 +708,24 @@ def save_alias(alias, targets, alias_id=""):
         row = {"id": utils.now_str().replace(" ", "").replace(":", "")[-12:],
                "alias": alias, "created": utils.now_str()}
         data["aliases"].append(row)
+        added = True
+        old_row = None
+    else:
+        added = False
+        old_row = copy.deepcopy(row)
     row["targets"] = clean
     row["alias"] = alias
     okc, err = _apply_aliases()
     if not okc:
+        # откат: иначе отклонённый алиас сохранится следующим save()
+        if added:
+            try:
+                data["aliases"].remove(row)
+            except ValueError:
+                pass
+        elif old_row is not None:
+            row.clear()
+            row.update(old_row)
         return False, "не применено: %s" % err
     CTX.store.save()
     CTX.store.log_action("Почта: сохранён алиас %s" % alias)

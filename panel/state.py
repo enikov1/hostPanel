@@ -4,6 +4,8 @@
 Состояние мутируется под state.lock (короткие секции), сохранение атомарное
 (запись во временный файл + os.replace).
 """
+import copy
+import hmac
 import json
 import os
 import secrets
@@ -27,6 +29,7 @@ class _Flock:
     def __init__(self, home):
         self.path = os.path.join(home, "state.lock")
         self.fd = None
+        self._nested = False
 
     _held = {}  # path -> [fd, depth] (реентерабельность в процессе)
 
@@ -37,6 +40,7 @@ class _Flock:
         if held:
             held[1] += 1
             self.fd = None  # вложенный вход: ничего не открываем/не ждём
+            self._nested = True
             return self
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -49,6 +53,20 @@ class _Flock:
 
     def __exit__(self, *exc):
         held = _Flock._held.get(self.path)
+        if self._nested:
+            # вложенный вход тоже обязан уменьшить depth, иначе lock
+            # остаётся захваченным навсегда
+            self._nested = False
+            if held:
+                held[1] -= 1
+                if held[1] <= 0:
+                    try:
+                        fcntl.flock(held[0], fcntl.LOCK_UN)
+                        os.close(held[0])
+                    except OSError:
+                        pass
+                    _Flock._held.pop(self.path, None)
+            return False
         if self.fd is not None and held:
             held[1] -= 1
             if held[1] <= 0:  # вложенность исчерпана — реально отпускаем
@@ -60,6 +78,111 @@ class _Flock:
                 _Flock._held.pop(self.path, None)
         self.fd = None
         return False
+
+
+_MISSING = object()
+
+
+def _freeze(obj):
+    """Стабильный ключ для сравнения элементов JSON-списка."""
+    try:
+        return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return repr(obj)
+
+
+def _all_keyed(lst):
+    """Список объектов с id — можно сливать по id, а не целиком."""
+    return isinstance(lst, list) and all(
+        isinstance(x, dict) and "id" in x for x in lst)
+
+
+def _merge_lists(key, base, cur, disk):
+    """Слияние списков: наши изменения выигрывают, но чужие добавления
+    (cron-бэкап, перевыпуск SSL) сохраняются."""
+    if cur == base:
+        return copy.deepcopy(disk)
+    if key in ("notifications", "panel_log"):
+        # очистка списка пользователем должна остаться очисткой
+        if not cur and base:
+            return []
+        if not disk:
+            return copy.deepcopy(cur)
+        seen = set()
+        out = []
+        for item in list(cur) + list(disk):
+            mark = _freeze(item)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(copy.deepcopy(item))
+        return out[:100] if key == "notifications" else out[:400]
+    if not (_all_keyed(base) and _all_keyed(cur) and _all_keyed(disk)):
+        # неизвестная структура: не пытаемся угадать — наш вариант
+        return copy.deepcopy(cur)
+    base_map = {x["id"]: x for x in base}
+    cur_ids = {x["id"] for x in cur}
+    base_ids = set(base_map)
+    disk_map = {x["id"]: x for x in disk}
+    out = []
+    for item in cur:
+        iid = item.get("id")
+        bitem = base_map.get(iid)
+        ditem = disk_map.get(iid)
+        if bitem is not None and ditem is None and item == bitem:
+            # другой процесс удалил элемент, который мы не меняли
+            continue
+        if bitem is not None and ditem is not None:
+            if item == bitem:
+                out.append(copy.deepcopy(ditem))
+            else:
+                # мы изменили элемент — сохраняем наши поля, но
+                # подтягиваем чужие изменения (например, ssl.expires)
+                merged = copy.deepcopy(item)
+                _merge_into(bitem, merged, ditem)
+                out.append(merged)
+        else:
+            out.append(copy.deepcopy(item))
+    # элементы, добавленные другим процессом
+    for item in disk:
+        iid = item.get("id")
+        if iid not in cur_ids and iid not in base_ids:
+            out.append(copy.deepcopy(item))
+    return out
+
+
+def _merge_into(base, cur, disk):
+    """Трёхсторонний merge в cur: base — последний сохранённый снапшот,
+    disk — то, что сейчас на диске (мог изменить cron-процесс).
+    Наши изменения выигрывают при конфликте."""
+    if not isinstance(base, dict):
+        base = {}
+    if not isinstance(cur, dict) or not isinstance(disk, dict):
+        return
+    for key, dval in disk.items():
+        if key not in cur:
+            if key not in base:
+                # ключ добавлен другим процессом
+                cur[key] = copy.deepcopy(dval)
+            continue
+        cval = cur[key]
+        bval = base.get(key, _MISSING)
+        if bval is not _MISSING and cval == bval:
+            # мы не меняли — забираем версию с диска
+            cur[key] = copy.deepcopy(dval)
+        elif isinstance(cval, dict) and isinstance(bval, dict) and \
+                isinstance(dval, dict):
+            _merge_into(bval, cval, dval)
+        elif isinstance(cval, list) and isinstance(bval, list) and \
+                isinstance(dval, list):
+            cur[key] = _merge_lists(key, bval, cval, dval)
+        # иначе наше изменение выигрывает
+    # ключи, удалённые другим процессом, если мы их не трогали
+    for key, bval in base.items():
+        if key in disk:
+            continue
+        if key in cur and cur.get(key) == bval:
+            cur.pop(key, None)
 
 
 def default_perf():
@@ -118,6 +241,9 @@ class Store:
             os.makedirs(os.path.join(home, sub), exist_ok=True)
         self.data = self._load_or_seed()
         self._migrate()
+        # последнее сохранённое состояние нужно для трёхстороннего merge:
+        # панель и cron-процессы пишут разные поля в один state.json
+        self._baseline = copy.deepcopy(self.data)
         self.creds = self._load_creds()
 
     # -- загрузка ---------------------------------------------------------
@@ -178,6 +304,21 @@ class Store:
 
     def _migrate(self):
         """Дозаполняем поля, добавленные в новых версиях панели."""
+        # Валидный JSON может быть неполным (обрезанная/старая версия,
+        # ручная правка). Раньше отсутствие settings/массива роняло запуск
+        # панели с KeyError — дозаполняем структуру до миграции.
+        if not isinstance(self.data, dict):
+            self.data = self._seed_base()
+        for key, val in self._seed_base().items():
+            if key not in self.data:
+                self.data[key] = copy.deepcopy(val)
+        if not isinstance(self.data.get("settings"), dict):
+            self.data["settings"] = copy.deepcopy(
+                self._seed_base()["settings"])
+        if not isinstance(self.data.get("sites"), list):
+            self.data["sites"] = []
+        self.data["sites"] = [s for s in self.data["sites"]
+                              if isinstance(s, dict)]
         # id сайтов должны быть точны в JavaScript (<= 2^53-1). Раньше
         # создавались 62-битные id: браузер округлял их, и карточка сайта
         # открывалась как «не найден». Переназначаем такие id и чиним parent.
@@ -264,11 +405,39 @@ class Store:
         for k, v in (("token", ""), ("chat", ""), ("enabled", False)):
             notify["tg"].setdefault(k, v)
 
+    def _write_admin_txt(self, login, password, note):
+        """Пароль первого входа/после ротации — только в 0600-файл."""
+        pw_file = os.path.join(self.home, "admin.txt")
+        try:
+            with open(pw_file, "w", encoding="utf-8") as f:
+                f.write("Логин: %s\nПароль: %s\n\n%s\n"
+                        % (login, password, note))
+            try:
+                os.chmod(pw_file, 0o600)
+            except OSError:
+                pass
+        except OSError as e:
+            utils.log("Не удалось записать admin.txt: %s" % e)
+        return pw_file
+
+    def _new_creds(self, password, default=False):
+        salt = secrets.token_hex(16)
+        return {"login": "admin", "salt": salt,
+                "hash": pbkdf2(password, salt), "created": utils.now_str(),
+                "is_default": bool(default)}
+
     def _load_creds(self):
+        creds = None
         if os.path.exists(self.cred_path):
             try:
                 with open(self.cred_path, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    creds = json.load(f)
+                # Структурная проверка: иначе {} или обрезанный файл
+                # приводят к KeyError в verify() и обрыву login без ответа.
+                if not isinstance(creds, dict) or not all(
+                        isinstance(creds.get(k), str) and creds.get(k)
+                        for k in ("login", "salt", "hash")):
+                    raise ValueError("нет login/salt/hash")
             except Exception as e:  # noqa: BLE001
                 broken = self.cred_path + ".corrupt-" + \
                     utils.now_str().replace(" ", "-").replace(":", "")
@@ -276,29 +445,58 @@ class Store:
                     os.replace(self.cred_path, broken)
                 except OSError:
                     broken = ""
-                utils.log("admin.json повреждён (%s)%s — создаю стандартный "
-                          "вход admin/admin" %
-                          (e, "; копия: " + broken if broken else ""))
-        # первый запуск: стандартный вход admin/admin; панель после входа
-        # сразу предложит заменить пароль на надёжный (must_change_password)
-        password = "admin"
-        salt = secrets.token_hex(16)
-        creds = {"login": "admin", "salt": salt,
-                 "hash": pbkdf2(password, salt), "created": utils.now_str(),
-                 "is_default": True}  # подсказка на экране входа
-        self._write_json(self.cred_path, creds)
-        pw_file = os.path.join(self.home, "admin.txt")
-        with open(pw_file, "w", encoding="utf-8") as f:
-            f.write("Логин: admin\nПароль: admin\n\n"
-                    "Это стандартный пароль первого запуска.\n"
-                    "Панель предложит сменить его сразу после входа — "
-                    "обязательно сделайте это.\n")
+                utils.log("admin.json повреждён (%s)%s — создаю новый вход"
+                          % (e, "; копия: " + broken if broken else ""))
+                creds = None
+        if creds is None:
+            # production: случайный пароль вместо известного admin/admin;
+            # demo оставляем admin/admin — это локальный режим для тестов.
+            password = "admin" if self.demo else utils.gen_password(20)
+            creds = self._new_creds(password, default=self.demo)
+            self._write_json(self.cred_path, creds)
+            if self.demo:
+                note = ("Это стандартный пароль демо-режима.\n"
+                        "В рабочем режиме панель генерирует случайный пароль.")
+            else:
+                note = ("Пароль сгенерирован автоматически при первом запуске.\n"
+                        "Смените его в Настройках и удалите этот файл.")
+            pw_file = self._write_admin_txt(creds["login"], password, note)
+            if self.demo:
+                utils.log("Демо: логин admin, пароль admin")
+            else:
+                utils.log("Первый запуск: сгенерирован случайный пароль "
+                          "администратора (см. %s)" % pw_file)
+            return creds
+
+        # Старые установки: если в admin.json всё ещё лежит пароль admin,
+        # заменяем его случайным. Иначе публичная панель остаётся с
+        # известным паролем даже после обновления.
+        is_admin_pw = False
         try:
-            os.chmod(pw_file, 0o600)
-        except OSError:
-            pass
-        utils.log("Первый запуск: логин admin, пароль admin (панель "
-                  "потребует сменить его после входа)")
+            is_admin_pw = hmac.compare_digest(
+                pbkdf2("admin", creds["salt"]), creds["hash"])
+        except (KeyError, ValueError):
+            is_admin_pw = False
+        if not self.demo and is_admin_pw:
+            password = utils.gen_password(20)
+            creds.update(self._new_creds(password, default=False))
+            creds.pop("must_change_password", None)
+            self._write_json(self.cred_path, creds)
+            pw_file = self._write_admin_txt(
+                creds["login"], password,
+                "Стандартный пароль admin был автоматически заменён\n"
+                "случайным при обновлении панели.\n"
+                "Смените его в Настройках и удалите этот файл.")
+            utils.log("Стандартный пароль admin заменён случайным "
+                      "(см. %s)" % pw_file)
+            return creds
+        if not self.demo and creds.get("is_default") and not is_admin_pw:
+            # флаг устарел — пароль уже не стандартный
+            creds["is_default"] = False
+            try:
+                self._write_json(self.cred_path, creds)
+            except OSError:
+                pass
         return creds
 
     # -- сохранение ---------------------------------------------------------
@@ -325,7 +523,20 @@ class Store:
 
     def save(self):
         with self.lock, _Flock(self.home):
+            disk = None
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    disk = json.load(f)
+            except (OSError, ValueError):
+                disk = None
+            baseline = getattr(self, "_baseline", None)
+            if isinstance(disk, dict) and isinstance(baseline, dict):
+                # Панель и cron (--cron-backup/--ssl-renew) — разные
+                # процессы; flock сериализует запись, но без merge
+                # последний писавший затирал чужие изменения.
+                _merge_into(baseline, self.data, disk)
             self._write_json(self.path, self.data, indent=1)
+            self._baseline = copy.deepcopy(self.data)
 
     # -- журнал и уведомления ------------------------------------------------
     def notify(self, text, level="info"):

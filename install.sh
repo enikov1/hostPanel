@@ -89,13 +89,22 @@ APT_PKGS=(nginx libnginx-mod-http-geoip2 apache2
   mariadb-server mariadb-client
   certbot python3-certbot-nginx python3-certbot-apache
   postfix dovecot-core dovecot-imapd dovecot-pop3d mailutils
-  nodejs npm redis-server memcached fail2ban git unzip zip ufw cron openssl qrencode)
+  nodejs npm redis-server memcached fail2ban git unzip zip ufw cron openssl qrencode
+  curl ca-certificates python3)
 if apt-get install -y "${APT_PKGS[@]}"; then
     echo "   стек служб установлен"
 else
-    echo "   ПРЕДУПРЕЖДЕНИЕ: часть пакетов не установилась." >&2
-    echo "   Доустановите их позже в панели: Система → Установка ПО." >&2
+    echo "ОШИБКА: apt-get install завершился с ошибкой." >&2
+    echo "Исправьте apt (apt-get update, конфликты пакетов) и запустите установку снова." >&2
+    echo "Панель не установлена, чтобы не оставить полусобранный сервер." >&2
+    exit 1
 fi
+for bin in nginx python3; do
+    command -v "$bin" >/dev/null 2>&1 || {
+        echo "ОШИБКА: после установки нет $bin — установка прервана." >&2
+        exit 1
+    }
+done
 
 # ------------------------------------------------- 2. настройка служб ------
 echo "==> Настройка Apache (backend :8081) и служб автозапуска…"
@@ -118,14 +127,19 @@ systemctl enable --now nginx apache2 mariadb php8.3-fpm redis-server \
 # слушают только localhost.
 if command -v ufw >/dev/null 2>&1; then
     echo "==> Настройка брандмауэра ufw…"
+    # Не запираем SSH: берём реальные Port из sshd_config, а не только 22.
+    SSH_PORTS="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' \
+        | sort -u | tr '\n' ' ')"
+    [ -n "$SSH_PORTS" ] || SSH_PORTS="${SSH_CONNECTION##* }"
+    [ -n "$SSH_PORTS" ] || SSH_PORTS="22"
     ufw default deny incoming >/dev/null 2>&1 || true
     ufw default allow outgoing >/dev/null 2>&1 || true
-    for p in 22 25 80 110 143 443 587 993 995 "$PANEL_TLS_PORT"; do
+    for p in $SSH_PORTS 25 80 110 143 443 587 993 995 "$PANEL_TLS_PORT"; do
         ufw allow "$p/tcp" >/dev/null 2>&1 || true
     done
     ufw --force enable >/dev/null 2>&1 || true
-    echo "   открыто снаружи: 22 (SSH), 80/443 (сайты),"
-    echo "                    25/587/110/143/993/995 (почта)"
+    echo "   открыто снаружи: SSH ($SSH_PORTS), 80/443 (сайты),"
+    echo "                    25/587/110/143/993/995 (почта), $PANEL_TLS_PORT (панель TLS)"
     echo "   закрыто: $PANEL_PORT (панель — по SSH-туннелю), 8081 (Apache),"
     echo "            3306 (MariaDB), 5432 (PG), 6379 (Redis), 11211 (Memcached)"
 else
@@ -313,7 +327,8 @@ if [ -f "$SRC_DIR/hcp" ]; then
     for c in login logout info status sites create site-remove \
              reset-password mail mail-pass db db-pass backup backups \
              cron cron-run services service-restart apps help; do
-        printf '#!/bin/sh\nexec /usr/local/bin/hcp %s "$@"\n' "$c" \
+        printf '#!/bin/sh\nHCP_HOME="%s" HCP_URL="http://127.0.0.1:%s" exec /usr/local/bin/hcp %s "$@"\n' \
+            "$PANEL_HOME" "$PANEL_PORT" "$c" \
             > "/usr/local/bin/hcp-${c}"
         chmod 755 "/usr/local/bin/hcp-${c}"
     done
@@ -334,6 +349,7 @@ Type=simple
 ExecStart=/usr/bin/python3 -m panel --port $PANEL_PORT
 WorkingDirectory=$PANEL_HOME
 Environment=PYTHONPATH=$PANEL_HOME
+Environment=PANEL_HOME=$PANEL_HOME
 Restart=on-failure
 RestartSec=3
 # ужесточение службы

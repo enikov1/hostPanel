@@ -132,10 +132,14 @@ def new_session(user, ip="", ua=""):
     return token
 
 
-def cookie_header(token):
-    """Cookie сессии: 30 дней, HttpOnly, SameSite=Strict."""
-    return ("hp_token=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d"
-            % (token, SESSION_TTL))
+def cookie_header(token, secure=False):
+    """Cookie сессии: 30 дней, HttpOnly, SameSite=Strict.
+
+    secure=True за TLS-фронтом (X-Forwarded-Proto: https). Для локального
+    SSH-туннеля по http://127.0.0.1 Secure не ставим, иначе вход сломается.
+    """
+    return ("hp_token=%s; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=%d"
+            % (token, "; Secure" if secure else "", SESSION_TTL))
 
 
 def list_sessions():

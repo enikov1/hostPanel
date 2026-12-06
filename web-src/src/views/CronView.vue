@@ -235,6 +235,7 @@ function lastRunView(j: CronJob): { cls: string; text: string } | null {
 }
 
 async function load(): Promise<void> {
+  pageState.value = 'loading';
   let d: any;
   try { d = await api('/api/cron'); }
   catch (e) { pageState.value = 'fail'; toastErr(e); return; }
@@ -258,14 +259,14 @@ onUnmounted(() => {
 
 /* ---- сохранение ---- */
 const cronSaving = ref(false);
+// Очередь: быстрые переключения не теряются. Второй save выполнится
+// после первого и отправит уже актуальное состояние.
+let cronQueue: Promise<boolean> = Promise.resolve(true);
 
-/** Сохраняет расписание и возвращает успех: раньше ошибка проглатывалась,
- *  а модалка/список показывали, что задача сохранена. */
-async function cronSave(): Promise<boolean> {
-  if (cronSaving.value) return false;
+async function doCronSave(): Promise<boolean> {
   cronSaving.value = true;
   try {
-    const r = await api('/api/cron/save', { method: 'POST', body: {
+    const r = await api('/api/cron/save', { method: 'POST', timeoutMs: 60000, body: {
       jobs: jobs.value,
       auto: auto.value,
       auto_cron: autoCron.value,
@@ -277,6 +278,14 @@ async function cronSave(): Promise<boolean> {
     return true;
   } catch (e) { toastErr(e); return false; }
   finally { cronSaving.value = false; }
+}
+
+/** Сохраняет расписание и возвращает успех: раньше ошибка проглатывалась,
+ *  а модалка/список показывали, что задача сохранена. */
+function cronSave(): Promise<boolean> {
+  const next = cronQueue.then(doCronSave, doCronSave);
+  cronQueue = next.catch(() => false);
+  return next;
 }
 
 async function toggleJob(i: number, checked: boolean): Promise<void> {
@@ -581,7 +590,7 @@ async function openRun(i: number): Promise<void> {
   runResult.value = null;
   runOpen.value = true;
   try {
-    const r = await api('/api/cron/run', { method: 'POST', body: { index: i } });
+    const r = await api('/api/cron/run', { method: 'POST', timeoutMs: 180000, body: { index: i } });
     if (gen !== runGen || !runOpen.value) return;
     runResult.value = { code: r.code, output: r.output || '' };
     loadLastRuns(); // задача только что выполнилась — обновить статус
@@ -623,6 +632,10 @@ const tmplOpen = ref(false);
 <template>
   <div v-table>
     <div v-if="pageState === 'loading'" class="empty loading">Загрузка…</div>
+    <div v-else-if="pageState === 'fail'" class="empty">
+      Не удалось загрузить планировщик.
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
     <template v-else-if="pageState === 'ok'">
       <div class="hintbox">
         <UiIcon name="clock" :size="16" />

@@ -14,6 +14,7 @@ import UiSelect from '../components/ui/UiSelect.vue';
 interface Backup { id: string; created: string; size: number; sites?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean; remote?: string }
 
 const loading = ref(true);
+const loadError = ref('');
 const backups = ref<Backup[]>([]);
 const route = useRoute();
 const router = useRouter();
@@ -94,11 +95,13 @@ async function remoteTest(): Promise<void> {
 }
 
 async function load(): Promise<void> {
+  loading.value = true;
+  loadError.value = '';
   try {
     const d = await api('/api/backups');
     backups.value = d.backups || [];
   } catch (e) {
-    backups.value = [];
+    loadError.value = (e as Error).message || String(e);
     toastErr(e);
   }
   loading.value = false;
@@ -131,7 +134,7 @@ async function createBackup(): Promise<void> {
   creating.value = true;
   try {
     toast('Создаётся резервная копия…');
-    const r = await api('/api/backups/create', { method: 'POST', body: { with_db: crtWithDb.value, include_mail: crtMail.value } });
+    const r = await api('/api/backups/create', { method: 'POST', timeoutMs: 1800000, body: { with_db: crtWithDb.value, include_mail: crtMail.value } });
     crtDlg.value = false;
     // сервер уже пишет размер в message — второй раз не добавляем
     toast(r.message || 'готово');
@@ -152,7 +155,7 @@ function restoreBackup(b: Backup): void {
       if (restoring.value) return;
       restoring.value = b.id;
       try {
-        const r = await api('/api/backups/restore', { method: 'POST', body: { id: b.id } });
+        const r = await api('/api/backups/restore', { method: 'POST', timeoutMs: 1800000, body: { id: b.id } });
         toast(r.message || 'готово');
         void load();
       } catch (e) { toastErr(e); }
@@ -184,6 +187,11 @@ async function dlBackup(b: Backup): Promise<void> {
 <template>
   <div v-table>
     <div v-if="loading" class="empty loading">Загрузка…</div>
+
+    <div v-else-if="loadError" class="empty">
+      Не удалось загрузить резервные копии: {{ loadError }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
 
     <template v-else>
       <div class="toolbar">

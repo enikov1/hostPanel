@@ -23,12 +23,15 @@ git clone https://github.com/enikov1/hostPanel.git && sudo bash hostPanel/instal
 ```
 
 Что делает установщик: ставит стек служб (nginx, Apache как backend на :8081, PHP 8.3-FPM с модулями, MariaDB, certbot, Node.js + npm, Redis, Memcached, fail2ban), настраивает их, копирует пакет в `/opt/hostpanel/panel`, создаёт
-systemd-службу `hostpanel` (порт 8080, автозапуск), запускает её и печатает
-пароль администратора. Необычный порт/папка: `PANEL_PORT=9000 sudo bash install.sh`.
+systemd-службу `hostpanel` (порт 8080, автозапуск), запускает её и
+генерирует пароль администратора (путь к `admin.txt` печатается).
+Необычный порт/папка: `PANEL_PORT=9000 sudo bash install.sh`.
 
 Пароль после установки: `cat /opt/hostpanel/admin.txt` (логин `admin`,
-меняется в Настройках). Управление службой: `systemctl status|restart hostpanel`,
-логи: `journalctl -u hostpanel -f`.
+меняется в Настройках). В рабочем режиме пароль генерируется случайным;
+если обновляетесь со старой версии с паролем `admin`, при первом запуске
+он будет заменён, новый — в том же `admin.txt`. Управление службой:
+`systemctl status|restart hostpanel`, логи: `journalctl -u hostpanel -f`.
 
 Удаление: `sudo bash uninstall.sh` (файлы сайтов и бэкапы не трогаются).
 
@@ -91,7 +94,7 @@ hostpanel/
     ├── demo.py           # демо-наполнение (сайты, логи, живучесть)
     ├── utils.py          # чистые помощники (валидация, форматирование)
     ├── server.py         # HTTP-сервер, статика, CSRF, сессии
-    ├── api/              # маршруты по доменам (61 маршрут)
+    ├── api/              # маршруты по доменам (71 GET + 111 POST)
     │   ├── router.py     # таблица маршрутов :id-параметры
     │   ├── auth.py       # PBKDF2, сессии, лимит попыток входа
     │   ├── general.py    # обзор, метрики /proc
@@ -136,7 +139,8 @@ sudo python3 -m panel --port 9000          # рабочий режим вруч�
 ## Возможности
 
 - **Установка ПО**: каталог служб в стиле ISPmanager — установка и удаление
-  nginx / Apache / PHP 8.1–8.2 (PPA ondrej) / MariaDB / PostgreSQL / Redis /
+  nginx / Apache / PHP 8.1–8.5 (sury, по умолчанию 8.3) / MariaDB /
+  PostgreSQL / Redis /
   Memcached / certbot / fail2ban / Node.js / Composer / git прямо из панели,
   в фоне, с прогрессом и защитой используемых служб (не даст удалить
   nginx, на котором живут сайты).

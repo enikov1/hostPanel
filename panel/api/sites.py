@@ -11,7 +11,8 @@ import shutil
 from .. import config, utils
 from ..context import CTX, site_docroot_abs, run
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
-    health, confeditor, packages, jobs
+    health, confeditor, packages, jobs, files as files_mod, \
+    ftp as ftp_mod, sftp as sftp_mod, dns as dns_mod
 from ..core import ips as ips_mod
 from ..core import cdn as cdn_mod
 from .router import get, post, ok, err, done, site_or_404
@@ -39,6 +40,43 @@ def _new_site_id():
             return sid
 
 
+def _safe_import_move(staging, docroot):
+    """Перенос распакованных файлов в docroot без симлинк-выхода.
+
+    shutil.move(src, docroot/name) следует симлинку docroot/name: если
+    код сайта создал ссылку на /etc/cron.d, файл импорта записывался бы
+    от root вне сайта. Сначала проверяем все цели, потом переносим.
+    """
+    if files_mod.is_link(docroot):
+        raise RuntimeError("папка сайта — симлинк, импорт отменён")
+    root_real = os.path.realpath(docroot)
+    plans = []
+    for name in os.listdir(staging):
+        src = os.path.join(staging, name)
+        dst = os.path.join(docroot, name)
+        if files_mod.is_link(dst):
+            raise RuntimeError("в папке сайта есть симлинк %s — "
+                               "импорт отменён" % name)
+        # прежнее поведение: существующая папка — кладём внутрь неё
+        target = os.path.join(dst, name) \
+            if os.path.isdir(dst) and not files_mod.is_link(dst) else dst
+        real = os.path.realpath(target)
+        if not (real == root_real or real.startswith(root_real + os.sep)):
+            raise RuntimeError("путь импорта выходит за папку сайта: %s"
+                               % name)
+        plans.append((src, target, dst))
+    for src, target, dst in plans:
+        # повторная проверка прямо перед move: код сайта мог подменить
+        # каталог ссылкой между проверкой и переносом (TOCTOU)
+        if files_mod.is_link(docroot) or files_mod.is_link(dst):
+            raise RuntimeError("в папке сайта появился симлинк — "
+                               "импорт отменён")
+        real = os.path.realpath(target)
+        if not (real == root_real or real.startswith(root_real + os.sep)):
+            raise RuntimeError("путь импорта выходит за папку сайта")
+        shutil.move(src, target)
+
+
 @get("/api/sites")
 def list_sites(handler, qs):
     st = CTX.store.data
@@ -53,6 +91,21 @@ def list_sites(handler, qs):
     out = []
     for s in st["sites"]:
         d = dict(s)
+        # пароли движков не нужны в списке сайтов (он грузится на каждом
+        # экране); сами секреты остаются в state и отдаются только
+        # при установке/в карточке движка
+        for key in ("cld",):
+            val = d.get(key)
+            if isinstance(val, dict):
+                d[key] = {k: v for k, v in val.items() if k not in (
+                    "db_password", "admin_token", "admin_password")}
+        eng = d.get("engines")
+        if isinstance(eng, dict):
+            d["engines"] = {
+                name: ({k: v for k, v in stt.items() if k not in (
+                    "db_password", "admin_password")}
+                       if isinstance(stt, dict) else stt)
+                for name, stt in eng.items()}
         # хэши htpasswd не отдаём в браузер
         d["auth_dirs"] = [
             {"id": a.get("id"), "path": a.get("path"),
@@ -380,9 +433,15 @@ def copy_site(handler, body):
         if copy_files:
             src_root = site_docroot_abs(src)
             dst_root = site_docroot_abs(new)
+            if files_mod.is_link(src_root) or files_mod.is_link(dst_root):
+                raise RuntimeError("папка сайта — симлинк, копирование "
+                                   "файлов отменено")
             if os.path.isdir(src_root):
-                shutil.copytree(src_root, dst_root, dirs_exist_ok=True,
-                                symlinks=False, ignore_dangling_symlinks=True)
+                skipped = files_mod.copy_tree_safe(src_root, dst_root)
+                if skipped:
+                    warnings.append(
+                        "файлы-симлинки не скопированы: %d (например, %s)"
+                        % (len(skipped), skipped[0]))
                 if not CTX.demo:
                     from ..context import run as _run
                     _run(["chown", "-R", "www-data:www-data", dst_root],
@@ -591,10 +650,14 @@ def sites_import_archive(handler, body):
                         os.remove(p)
                     except OSError:
                         pass
-        # перенос в docroot
-        for name in os.listdir(staging):
-            shutil.move(os.path.join(staging, name),
-                        os.path.join(docroot, name))
+        # перенос в docroot (сначала проверка всех целей на симлинки)
+        try:
+            _safe_import_move(staging, docroot)
+        except (OSError, RuntimeError) as e:
+            if created_new:
+                templates.remove_site_configs(site)
+                shutil.rmtree(docroot, ignore_errors=True)
+            return err("импорт отменён: %s" % e, 400)
         report.append("файлы распакованы в %s" % docroot)
         run(["chown", "-R", "www-data:www-data", docroot], as_root=True,
             timeout=120)
@@ -863,7 +926,8 @@ def _auth_hash(password):
         return "$apr1$demo$" + secrets.token_hex(8)
     salt = secrets.token_hex(4)
     code, out, _err = run(
-        ["openssl", "passwd", "-apr1", "-salt", salt, password], timeout=15)
+        ["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"],
+        input_text=password + "\n", timeout=15)
     if code == 0 and (out or "").startswith("$apr1$"):
         return out.strip()
     raise RuntimeError("не удалось создать htpasswd-хэш (openssl)")
@@ -1027,16 +1091,52 @@ def delete_site(handler, body):
         return err("у сайта есть поддомены (%s); удалите их сначала или "
                    "передайте force_with_children"
                    % ", ".join(c["domain"] for c in children), 400)
+    errors = []
     for child in children:
-        _remove_site(child, body.get("delete_files"))
-    _remove_site(site, body.get("delete_files"))
-    return done("сайт %s удалён%s" % (domain,
-                                      " с поддоменами" if children else ""))
+        errors += _remove_site(child, body.get("delete_files"))
+    errors += _remove_site(site, body.get("delete_files"))
+    msg = ("сайт %s удалён%s" % (domain,
+                                 " с поддоменами" if children else ""))
+    if errors:
+        msg += ("; предупреждения: " + "; ".join(errors[:3]))
+    return done(msg)
 
 
 def _remove_site(site, delete_files):
+    """Удаляет сайт; возвращает список того, что удалить не удалось."""
+    errors = []
     templates.remove_site_configs(site)
     nodejs.remove_unit(site)
+    # связанные аккаунты доступа: сайта не будет — оставлять вход нельзя
+    for acc in ftp_mod.accounts_for_site(site["id"]):
+        okc, e = ftp_mod.delete_account(acc.get("id"))
+        if not okc:
+            errors.append("FTP %s: %s" % (acc.get("login"), e))
+    for acc in sftp_mod.accounts_for_site(site["id"]):
+        okc, e = sftp_mod.delete_account(acc.get("id"))
+        if not okc:
+            errors.append("SFTP %s: %s" % (acc.get("login"), e))
+    if (site.get("ssl") or {}).get("kind") not in ("", "none", None):
+        try:
+            ssl_mod.delete(site)
+        except Exception as e:  # noqa: BLE001
+            errors.append("SSL: %s" % str(e)[:150])
+    CTX.store.data.get("health", {}).pop(site["domain"], None)
+    if site.get("db_id"):
+        errors.append("база данных сайта не удалена автоматически")
+    dns_zone = next((z for z in CTX.store.data.get("dns", {}).get(
+        "zones", []) if z.get("domain") == site["domain"]), None)
+    if dns_zone:
+        mail_domains = {d.get("domain")
+                        for d in (CTX.store.data.get("mail", {})
+                                  .get("domains") or [])}
+        if site["domain"] in mail_domains:
+            errors.append("DNS-зона %s оставлена: домен используется почтой"
+                          % site["domain"])
+        else:
+            okc, derr = dns_mod.delete_zone(site["domain"])
+            if not okc:
+                errors.append("DNS %s: %s" % (site["domain"], derr))
     if delete_files:
         try:
             root = os.path.realpath(
@@ -1054,16 +1154,23 @@ def _remove_site(site, delete_files):
                     os.path.basename(root) == "public_html":
                 target = parent
             if target == base or not target.startswith(base + os.sep):
-                CTX.store.notify("Удаление файлов сайта %s пропущено: "
-                                 "папка вне %s" % (site["domain"], base),
-                                 "warn")
-            else:
-                shutil.rmtree(target, ignore_errors=True)
-        except OSError:
-            pass
+                msg = ("файлы сайта %s не удалены: папка вне %s"
+                       % (site["domain"], base))
+                CTX.store.notify(msg, "warn")
+                errors.append(msg)
+            elif os.path.exists(target):
+                try:
+                    shutil.rmtree(target)
+                except OSError as e:
+                    msg = "файлы %s: %s" % (target, e)
+                    CTX.store.notify(msg, "warn")
+                    errors.append(msg)
+        except OSError as e:
+            errors.append("файлы сайта: %s" % e)
     CTX.store.data["sites"] = [s for s in CTX.store.data["sites"]
                                if s["id"] != site["id"]]
     CTX.store.notify("Сайт %s удалён" % site["domain"], "warn")
+    return errors
 
 
 @post("/api/sites/ssl")
@@ -1075,7 +1182,10 @@ def issue_ssl(handler, body):
                               body.get("email", ""))
     if okc:
         # применяем listen 443 ssl к конфигу веб-сервера
-        templates.write_site_configs(site)
+        okc2, errc2 = templates.write_site_configs(site)
+        if not okc2:
+            return err("сертификат выпущен, но конфиг не применён: %s"
+                       % errc2, 500)
         return done("сертификат для %s выпущен" % site["domain"])
     return err(errc, 500)
 
@@ -1108,7 +1218,10 @@ def delete_ssl(handler, body):
         return e
     ssl_mod.delete(site)
     # убираем 443-блок, иначе nginx останется со ссылками на удалённые файлы
-    templates.write_site_configs(site)
+    okc, errc = templates.write_site_configs(site)
+    if not okc:
+        return err("сертификат удалён, но конфиг не применён: %s"
+                   % errc, 500)
     return done("сертификат %s удалён" % site["domain"])
 
 
@@ -1128,7 +1241,9 @@ def node_action(handler, body):
     if action in ("enable", "disable"):
         site["node"]["enabled"] = action == "enable"
         # конфиг nginx (proxy_pass на порт приложения) надо перегенерировать
-        templates.write_site_configs(site)
+        okc2, errc2 = templates.write_site_configs(site)
+        if not okc2:
+            return err("конфиг не применён: %s" % errc2, 500)
     if okc:
         return done("Node.js: %s — %s" % (site["domain"], action))
     return err(errc, 500)
@@ -1588,6 +1703,8 @@ def site_conf_save(handler, body, sid):
         return err("сайт не найден", 404)
     kind = body.get("kind", "")
     content = body.get("content", "")
+    if not isinstance(kind, str) or not isinstance(content, str):
+        return err("некорректный запрос")
     if len(content) > 1_000_000:
         return err("конфиг слишком большой")
     domain = site["domain"]

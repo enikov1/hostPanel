@@ -194,15 +194,25 @@ async function pmaInstall(): Promise<void> {
 
 /* --- доступы phpMyAdmin --- */
 const pmaAccessOpen = ref(false);
+const pmaAccessBusy = ref(false);
 const pmaAccessRow = ref<any | null>(null);
 const pmaAccessDomain = ref('');
 
-function pmaAccessDlg(domain: string): void {
-  const row = pmaApps.value.find((a: any) => a.domain === domain);
-  if (!row) return;
+async function pmaAccessDlg(domain: string): Promise<void> {
   pmaAccessDomain.value = domain;
-  pmaAccessRow.value = row;
+  pmaAccessRow.value = null;
+  pmaAccessBusy.value = true;
   pmaAccessOpen.value = true;
+  try {
+    // пароль не приходит в общем списке — запрашиваем по кнопке
+    pmaAccessRow.value = await api('/api/apps/access',
+      { method: 'POST', body: { domain } });
+  } catch (e) {
+    pmaAccessOpen.value = false;
+    toastErr(e);
+  } finally {
+    pmaAccessBusy.value = false;
+  }
 }
 
 /* --- удаление phpMyAdmin --- */
@@ -374,6 +384,8 @@ onBeforeUnmount(() => {
     <!-- Доступы phpMyAdmin -->
     <AppModal :open="pmaAccessOpen" :title="'Доступы phpMyAdmin — ' + pmaAccessDomain" wide
               @close="pmaAccessOpen = false">
+      <div v-if="pmaAccessBusy" class="empty">Загружаю доступы…</div>
+      <template v-else>
       <div class="field">
         <label>Адрес</label>
         <div class="row" style="justify-content:space-between;align-items:center;gap:8px;padding:3px 0">
@@ -402,6 +414,7 @@ onBeforeUnmount(() => {
         <div class="faint" style="font-size:12px">Затем — пользователь и пароль MySQL.</div>
       </template>
       <div v-else class="notice warn">Папка не закрыта паролем. Входите сразу пользователем MySQL.</div>
+      </template>
       <template #footer>
         <button class="btn" @click="pmaAccessOpen = false">Закрыть</button>
       </template>

@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import threading
+from contextlib import contextmanager
 
 from . import config
 
@@ -15,6 +16,31 @@ from . import config
 # (server.py) и фоновые мутирующие участки (health, фоновые задачи) —
 # иначе json.dump в save() может увидеть мутируемый dict.
 STATE_LOCK = threading.RLock()
+
+
+@contextmanager
+def state_unlocked():
+    """Отпускает STATE_LOCK текущего потока на время долгой операции.
+
+    Панель держит глобальный lock на весь HTTP-запрос. certbot/mysqldump/
+    архивация могут идти минутами, и без этого все остальные разделы
+    висят. Если lock не удерживается этим потоком, ничего не делаем.
+    """
+    owned = False
+    try:
+        owned = STATE_LOCK._is_owned()
+    except (AttributeError, RuntimeError):
+        owned = False
+    if owned:
+        try:
+            STATE_LOCK.release()
+        except RuntimeError:
+            owned = False
+    try:
+        yield
+    finally:
+        if owned:
+            STATE_LOCK.acquire()
 
 
 class Ctx:
@@ -56,6 +82,19 @@ def run(cmd, timeout=60, input_text=None, as_root=False, cwd=None, env=None):
     if env:
         full_env = dict(os.environ)
         full_env.update(env)
+    # Долгие внешние команды (certbot, mysqldump, apt, npm) не должны
+    # держать глобальный lock панели: на это время отпускаем его.
+    released = False
+    if timeout >= 60:
+        try:
+            released = STATE_LOCK._is_owned()
+        except (AttributeError, RuntimeError):
+            released = False
+        if released:
+            try:
+                STATE_LOCK.release()
+            except RuntimeError:
+                released = False
     try:
         p = subprocess.run(list(cmd), capture_output=True, text=True,
                            timeout=timeout, input=input_text, cwd=cwd,
@@ -67,6 +106,9 @@ def run(cmd, timeout=60, input_text=None, as_root=False, cwd=None, env=None):
         return 124, "", "превышено время выполнения команды"
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)
+    finally:
+        if released:
+            STATE_LOCK.acquire()
 
 
 def have(binname):
@@ -86,6 +128,10 @@ def site_docroot_abs(site):
 
 def fm_allowed(path):
     """Разрешён ли путь файловому менеджеру (защита от выхода за корни)."""
+    # JSON может прислать число/объект вместо пути: это ошибка ввода,
+    # а не повод для необработанного TypeError в realpath().
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return False
     real = os.path.realpath(path)
     if CTX.demo:
         roots = config.fm_roots_demo(os.path.realpath(CTX.home))

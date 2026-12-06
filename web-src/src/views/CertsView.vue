@@ -8,15 +8,18 @@ import UiIcon from '../components/UiIcon.vue';
 import { sslActive, sslDays, type Site } from './site/siteShared';
 
 const loading = ref(true);
+const loadError = ref('');
 const sites = ref<Site[]>([]);
 const busy = ref<number | null>(null);
 
 async function load(): Promise<void> {
+  loading.value = true;
+  loadError.value = '';
   try {
     const d = await api('/api/sites');
     sites.value = d.sites || [];
   } catch (e) {
-    sites.value = [];
+    loadError.value = (e as Error).message || String(e);
     toastErr(e);
   }
   loading.value = false;
@@ -101,7 +104,15 @@ function delCert(s: Site): void {
   <div v-table>
     <div v-if="loading" class="empty loading">Загрузка…</div>
 
+    <div v-else-if="loadError && !sites.length" class="empty">
+      Не удалось загрузить сертификаты: {{ loadError }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
+
     <template v-else>
+      <div v-if="loadError" class="notice err" style="margin-bottom:10px">
+        Не удалось обновить список: {{ loadError }} — данные могли устареть.
+      </div>
       <div v-if="busy !== null" class="notice info" style="display:flex;align-items:center;gap:10px">
         <span class="spinner"></span>
         <span>Выполняю операцию с сертификатом… Выпуск Let’s Encrypt может занять до минуты.</span>

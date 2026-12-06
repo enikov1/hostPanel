@@ -21,6 +21,8 @@ export class NetworkError extends ApiError {
 interface ApiOptions {
   method?: string;
   body?: unknown;
+  /** Таймаут в мс; 0 — без таймаута. По умолчанию GET — 60 с. */
+  timeoutMs?: number;
 }
 
 function isGateway(status: number): boolean {
@@ -37,6 +39,9 @@ async function fetchWithNetwork(path: string, init: RequestInit): Promise<Respon
     try {
       r = await fetch(path, init);
     } catch (e) {
+      if ((e as Error)?.name === 'AbortError') {
+        throw new ApiError('сервер не ответил вовремя (таймаут)');
+      }
       reportNetworkError(e);
       if (method !== 'GET' || attempt >= maxAttempts) throw new NetworkError();
       await waitForNetwork();
@@ -62,7 +67,15 @@ async function fetchWithNetwork(path: string, init: RequestInit): Promise<Respon
 
 /** Разбор ответа как JSON с понятной ошибкой вместо SyntaxError. */
 async function parseJson(r: Response): Promise<any> {
-  const text = await r.text();
+  let text: string;
+  try {
+    text = await r.text();
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new ApiError('сервер не ответил вовремя (таймаут)');
+    }
+    throw e;
+  }
   try {
     return JSON.parse(text);
   } catch {
@@ -105,32 +118,66 @@ export async function api(path: string, opts: ApiOptions = {}): Promise<any> {
   }
   beginBusy(busyLabel(path));
   try {
+    // GET/ POST без ответа иначе висят вечно. Долгие операции могут
+    // передать timeoutMs: 0 или большее значение.
+    const timeoutMs = opts.timeoutMs !== undefined
+      ? opts.timeoutMs
+      : (String(init.method).toUpperCase() === 'GET' ? 60000 : 300000);
+    if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function') {
+      init.signal = AbortSignal.timeout(timeoutMs);
+    }
     const r = await fetchWithNetwork(path, init);
     return await handleResponse(r);
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new ApiError('сервер не ответил вовремя (таймаут)');
+    }
+    throw e;
   } finally {
     endBusy();
   }
 }
 
 /** POST multipart/form-data (загрузка файлов, импорт). */
-export async function apiForm(path: string, fd: FormData): Promise<any> {
+export async function apiForm(path: string, fd: FormData,
+                               timeoutMs = 1800000): Promise<any> {
   beginBusy(busyLabel(path));
   try {
-    const r = await fetchWithNetwork(path, { method: 'POST', body: fd });
+    const init: RequestInit = { method: 'POST', body: fd };
+    if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function') {
+      init.signal = AbortSignal.timeout(timeoutMs);
+    }
+    const r = await fetchWithNetwork(path, init);
     const j = await handleResponse(r);
     if (!j.ok) throw new ApiError(j.error || 'ошибка запроса');
     return j;
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new ApiError('сервер не ответил вовремя (таймаут)');
+    }
+    throw e;
   } finally {
     endBusy();
   }
 }
 
 /** Скачивание файла через API с проверкой ошибок. */
-export async function downloadFile(url: string, fallbackName: string): Promise<void> {
+export async function downloadFile(url: string, fallbackName: string,
+                                   timeoutMs = 1800000): Promise<void> {
   let r: Response;
   try {
-    r = await fetch(url);
+    const init: RequestInit = {};
+    if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function') {
+      init.signal = AbortSignal.timeout(timeoutMs);
+    }
+    r = await fetch(url, init);
   } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new ApiError('сервер не ответил вовремя (таймаут скачивания)');
+    }
     reportNetworkError(e);
     throw new NetworkError();
   }
@@ -150,7 +197,15 @@ export async function downloadFile(url: string, fallbackName: string): Promise<v
     }
     throw new ApiError('Сервер вернул ошибку (код ' + r.status + ')');
   }
-  const blob = await r.blob();
+  let blob: Blob;
+  try {
+    blob = await r.blob();
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new ApiError('скачивание прервано по таймауту');
+    }
+    throw e;
+  }
   const cd = r.headers.get('Content-Disposition') || '';
   const m = cd.match(/filename="([^"]+)"/);
   const a = document.createElement('a');

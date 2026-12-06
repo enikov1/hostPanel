@@ -33,6 +33,7 @@ const route = useRoute();
 const router = useRouter();
 
 const loaded = ref(false);
+const loadError = ref('');
 const entries = ref<any[]>([]);
 
 const q = ref('');
@@ -75,9 +76,14 @@ function tileCounts(e: any): string {
 const highlight = ref('');
 
 async function load(): Promise<void> {
+  loadError.value = '';
   let d: any;
   try { d = await api('/api/swset'); }
-  catch (e) { if (!loaded.value) toastErr(e); return; }
+  catch (e) {
+    loadError.value = (e as Error).message || String(e);
+    if (!loaded.value) toastErr(e);
+    return;
+  }
   entries.value = d.entries || [];
   applyFilter();
   loaded.value = true;
@@ -219,7 +225,12 @@ onMounted(load);
 
 <template>
   <div>
-    <div class="empty" v-if="loaded && !entries.length">Установите службы в разделе «Установка ПО» —
+    <div class="empty loading" v-if="!loaded && !loadError">Загрузка…</div>
+    <div class="empty" v-else-if="loadError">
+      Не удалось загрузить настройки ПО: {{ loadError }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
+    <div class="empty" v-else-if="loaded && !entries.length">Установите службы в разделе «Установка ПО» —
       и здесь появятся их настройки.</div>
 
     <template v-else-if="entries.length">

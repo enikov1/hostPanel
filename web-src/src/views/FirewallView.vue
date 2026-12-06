@@ -24,6 +24,8 @@ const active = ref(false);
 const backend = ref('');
 const rules = ref<FwRule[]>([]);
 const banned = ref<string[]>([]);
+const loaded = ref(false);
+const loadError = ref('');
 
 const dlg = ref(false);
 const editNumber = ref(0);
@@ -67,13 +69,16 @@ function dirText(d: string): string {
 }
 
 async function load(): Promise<void> {
+  loadError.value = '';
   try {
     const d = await api('/api/firewall');
     active.value = !!d.active;
     backend.value = d.backend || '';
     rules.value = d.rules || [];
     banned.value = d.banned || [];
+    loaded.value = true;
   } catch (e) {
+    loadError.value = (e as Error).message || String(e);
     toastErr(e);
   }
 }
@@ -143,8 +148,15 @@ onMounted(load);
 
 <template>
   <div v-table>
+    <div v-if="loadError" class="notice err" style="margin-bottom:10px">
+      Не удалось загрузить брандмауэр: {{ loadError }}
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
+    <div v-else-if="!loaded" class="notice info" style="margin-bottom:10px">
+      Проверяю правила брандмауэра…
+    </div>
     <div class="toolbar">
-      <span class="pill" :class="active ? 'ok' : 'warn'"><span class="dot"></span>{{ active ? 'активен' : 'неактивен' }}</span>
+      <span class="pill" :class="!loaded ? 'gray' : active ? 'ok' : 'warn'"><span class="dot"></span>{{ loadError ? 'неизвестно' : !loaded ? 'проверка…' : active ? 'активен' : 'неактивен' }}</span>
       <span class="muted">backend: {{ backend }}</span>
       <span class="spacer"></span>
       <button class="btn sm" title="Обновить список" @click="load()">

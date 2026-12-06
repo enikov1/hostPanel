@@ -9,6 +9,7 @@ sshd -t; при ошибке конфиг откатывается.
 import os
 import re
 import secrets
+import stat
 
 from .. import utils
 from ..context import CTX, run, have
@@ -32,6 +33,39 @@ def _state():
 
 def _accounts():
     return _state()["accounts"]
+
+
+def accounts_for_site(site_id):
+    return [a for a in _accounts() if a.get("site_id") == site_id]
+
+
+def _snapshot_tree(root):
+    """Владелец/права всех элементов дерева — для отката при ошибке."""
+    snap = []
+    if not os.path.isdir(root):
+        return snap
+    for cur, dirs, files in os.walk(root):
+        for path in [cur] + [os.path.join(cur, x) for x in dirs + files]:
+            if os.path.islink(path):
+                continue
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            snap.append((path, st.st_uid, st.st_gid,
+                         stat.S_IMODE(st.st_mode)))
+    return snap
+
+
+def _restore_tree(snap):
+    if not hasattr(os, "chown"):
+        return
+    for path, uid, gid, mode in snap:
+        try:
+            os.chown(path, uid, gid)
+            os.chmod(path, mode)
+        except OSError:
+            pass
 
 
 def _find(acc_id):
@@ -167,6 +201,7 @@ def save_account(body):
     if code == 0:
         return False, "пользователь %s уже существует" % sys_login
     _ensure_group()
+    snap = _snapshot_tree(home)
     try:
         os.makedirs(home, exist_ok=True)
         run(["chown", "root:root", home], as_root=True, timeout=15)
@@ -179,21 +214,25 @@ def save_account(body):
                 run(["chmod", "g+s", os.path.join(root, d)], as_root=True,
                     timeout=10)
     except OSError as e:
+        _restore_tree(snap)
         return False, str(e)
     code, out, err = run(
         ["useradd", "-M", "-d", home, "-g", "www-data", "-G", GROUP,
          "-s", "/usr/sbin/nologin", sys_login],
         as_root=True, timeout=30)
     if code != 0:
+        _restore_tree(snap)
         return False, (err or out or "useradd: ошибка")[:300]
     code, _, err = run(["chpasswd"], as_root=True, timeout=30,
                        input_text="%s:%s\n" % (sys_login, password))
     if code != 0:
         run(["userdel", sys_login], as_root=True, timeout=30)
+        _restore_tree(snap)
         return False, (err or "chpasswd: ошибка")[:300]
     okc, errm = _ensure_sshd()
     if not okc:
         run(["userdel", sys_login], as_root=True, timeout=30)
+        _restore_tree(snap)
         return False, "sshd не изменён: %s" % errm
     _accounts().append({
         "id": secrets.token_hex(6), "login": login,
@@ -211,10 +250,19 @@ def delete_account(acc_id):
     if not acc:
         return False, "аккаунт не найден"
     if CTX.demo:
+        _accounts().remove(acc)
+        CTX.store.save()
         return True, "демо: аккаунт удалён"
-    run(["userdel", acc.get("system_login") or ""], as_root=True,
-        timeout=30)
+    sys_login = acc.get("system_login") or ""
+    code, _out, err = run(["userdel", sys_login], as_root=True,
+                          timeout=30)
+    if code != 0:
+        low = (err or "").lower()
+        # пользователя уже нет — запись в state всё равно убираем
+        if "does not exist" not in low and "не существует" not in low:
+            return False, ("не удалось удалить системного пользователя "
+                           "%s: %s" % (sys_login, (err or "")[:200]))
     _accounts().remove(acc)
     CTX.store.save()
-    CTX.store.log_action("SFTP: удалён %s" % acc.get("system_login"))
-    return True, "SFTP-аккаунт %s удалён" % acc.get("system_login")
+    CTX.store.log_action("SFTP: удалён %s" % sys_login)
+    return True, "SFTP-аккаунт %s удалён" % sys_login

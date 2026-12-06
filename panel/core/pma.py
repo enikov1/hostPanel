@@ -117,12 +117,41 @@ def status():
             row["url"] = "%s://%s/pma/" % (scheme, site["domain"])
             row["protected"] = bool(info.get("protected"))
             row["user"] = info.get("user", "pma")
-            row["password"] = info.get("password", "")
+            # пароль не отдаём в списке: для него есть отдельный
+            # POST /api/apps/access (кнопка «доступы»)
+            row["password_set"] = bool(info.get("password"))
             row["version"] = info.get("version", PMA_VERSION)
             # для диагностики: где именно лежат файлы pma
             row["path"] = os.path.join(_docroot(site), "pma")
         out.append(row)
     return out
+
+
+def access(domain):
+    """Доступы phpMyAdmin по явному запросу (не в общем списке)."""
+    domain = str(domain or "").strip().lower()
+    site = next((s for s in CTX.store.data.get("sites", [])
+                 if s.get("domain") == domain), None)
+    if not site:
+        return False, "сайт не найден"
+    if not site.get("php"):
+        return False, "у сайта нет PHP — phpMyAdmin не установлен"
+    _migrate_legacy_pma(site)
+    _ensure_pma_config(site)
+    info = (site.get("apps") or {}).get("pma") or {}
+    if not os.path.exists(os.path.join(_docroot(site), "pma",
+                                       "index.php")):
+        return False, "phpMyAdmin не установлен"
+    ssl = (site.get("ssl") or {}).get("kind", "none")
+    return True, {
+        "domain": domain,
+        "url": "%s://%s/pma/" % ("https" if ssl != "none" else "http",
+                                 domain),
+        "protected": bool(info.get("protected")),
+        "user": info.get("user", "pma"),
+        "password": info.get("password", ""),
+        "version": info.get("version", PMA_VERSION),
+    }
 
 
 def _download(dest):

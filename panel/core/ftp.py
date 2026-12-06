@@ -118,8 +118,9 @@ def _hash_password(password):
     if CTX.demo:
         return "$6$demo$" + secrets.token_hex(16)
     salt = secrets.token_hex(8)
+    # пароль через stdin, а не argv: иначе виден в ps/proc соседям
     code, out, err = run(["openssl", "passwd", "-6", "-salt", salt,
-                          password], timeout=15)
+                          "-stdin"], input_text=password + "\n", timeout=15)
     if code == 0 and (out or "").startswith("$6$"):
         return out.strip()
     return ""
@@ -354,6 +355,10 @@ def save_account(body):
     okc, err = _apply()
     if not okc:
         _state()["accounts"][:] = before
+        try:
+            _apply()  # вернуть файлы Pure-FTPd к прежнему списку
+        except Exception:  # noqa: BLE001
+            pass
         return False, "не применено: %s" % err
     return True, ("аккаунт %s сохранён" % login)
 
@@ -367,6 +372,10 @@ def delete_account(acc_id):
     okc, err = _apply()
     if not okc:
         _state()["accounts"][:] = before
+        try:
+            _apply()
+        except Exception:  # noqa: BLE001
+            pass
         return False, "не применено: %s" % err
     return True, "аккаунт %s удалён" % acc.get("login")
 

@@ -6,11 +6,11 @@
 """
 import os
 
-VERSION = "2.45.0"
+VERSION = "2.45.5"
 PANEL_NAME = "HostPanel"
 
 # --- пути -------------------------------------------------------------
-DEFAULT_HOME = "/opt/hostpanel"     # рабочая папка панели (по умолчанию)
+DEFAULT_HOME = os.environ.get("PANEL_HOME", "/opt/hostpanel")
 WWW_ROOT = "/var/www"               # корень сайтов в рабочем режиме
 REAL_LOGS_DIR = "/var/log/hostpanel"  # логи сайтов в рабочем режиме
 CRON_LOG_DIR = "/var/log/hostpanel-cron"  # журналы вывода cron-задач

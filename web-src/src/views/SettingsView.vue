@@ -29,6 +29,11 @@ const settings = reactive({
   panel_allow_ips: '',
 });
 const expert = ref(!!me.expert);
+// Форма инициализирована дефолтами: до успешной загрузки её нельзя
+// сохранять, иначе сбой GET /api/settings затрёт реальные panel_port,
+// panel_allow_ips, retention и политику паролей.
+const settingsLoaded = ref(false);
+const settingsLoadErr = ref('');
 const ntSec = ref(false);
 /* типы событий уведомлений (отсутствующий ключ = включено) */
 const notifyEvents = reactive({
@@ -48,6 +53,8 @@ const NOTIFY_EVENT_LABELS: Record<string, string> = {
 const ntEmail = reactive({
   enabled: false, host: '', port: 587, user: '', pass: '', from: '', to: '',
 });
+const ntEmailPassSet = ref(false);
+const ntTgTokenSet = ref(false);
 const ntTg = reactive({ enabled: false, token: '', chat: '' });
 
 /* ---------- журнал, сессии, 2FA, диск ---------- */
@@ -121,6 +128,8 @@ async function updRun(): Promise<void> {
 onBeforeUnmount(() => { if (updTimer) clearInterval(updTimer); });
 
 async function load(): Promise<void> {
+  settingsLoaded.value = false;
+  settingsLoadErr.value = '';
   let d: any;
   try {
     d = await api('/api/settings');
@@ -132,7 +141,11 @@ async function load(): Promise<void> {
     sessions.value = (sess && sess.sessions) || [];
     curSid.value = sess ? sess.current : '';
     totpOn.value = !!(totp && totp.enabled);
-  } catch (e) { toastErr(e); return; }
+  } catch (e) {
+    settingsLoadErr.value = (e as Error).message || String(e);
+    toastErr(e);
+    return;
+  }
   const s = d.settings;
   settings.theme = s.theme === 'dark' ? 'dark' : 'light';
   settings.backup_retention = Number(s.backup_retention);
@@ -157,14 +170,21 @@ async function load(): Promise<void> {
     (notifyEvents as any)[k] = ev[k] !== false;
   ntEmail.enabled = !!e.enabled; ntEmail.host = e.host || '';
   ntEmail.port = Number(e.port) || 587; ntEmail.user = e.user || '';
-  ntEmail.pass = e.pass || ''; ntEmail.from = e.from || e.user || '';
+  ntEmail.pass = ''; ntEmail.from = e.from || e.user || '';
+  ntEmailPassSet.value = !!e.pass_set || !!e.pass;
   ntEmail.to = e.to || '';
-  ntTg.enabled = !!t.enabled; ntTg.token = t.token || ''; ntTg.chat = t.chat || '';
+  ntTg.enabled = !!t.enabled; ntTg.token = ''; ntTg.chat = t.chat || '';
+  ntTgTokenSet.value = !!t.token_set || !!t.token;
   loadDiskCard();
+  settingsLoaded.value = true;
 }
 
 /* ---------- сохранение настроек / темы ---------- */
 async function settingsSave(): Promise<void> {
+  if (!settingsLoaded.value) {
+    toast('Настройки ещё не загружены — повторите загрузку', 'warn');
+    return;
+  }
   const expChanged = expert.value !== !!me.expert;
   try {
     const r = await api('/api/settings/save', { method: 'POST', body: {
@@ -191,7 +211,7 @@ async function settingsSave(): Promise<void> {
 }
 
 function onThemeChange(): void {
-  settingsSave();
+  if (settingsLoaded.value) settingsSave();
   applyTheme(String(settings.theme));
 }
 
@@ -440,6 +460,11 @@ onMounted(() => {
       <button class="tab" :class="{ active: tab === 'maint' }" @click="setTab('maint')">
         <UiIcon name="wrench" :size="14" /> Обслуживание</button>
     </div>
+    <div v-if="settingsLoadErr" class="notice err" style="margin-bottom:12px">
+      Не удалось загрузить настройки: {{ settingsLoadErr }}.
+      Сохранение заблокировано, чтобы не затереть реальные значения.
+      <button class="btn sm" style="margin-left:8px" @click="load()">Повторить</button>
+    </div>
     <div v-show="tab === 'general'">
       <div class="card" style="margin-bottom:14px">
         <div class="card-h"><span class="card-t">Быстрый доступ к настройкам</span></div>
@@ -477,8 +502,8 @@ onMounted(() => {
                       { value: 'light', label: 'светлая' }]" @change="onThemeChange" />
                     <label>Хранить резервных копий (шт.)</label>
                     <input v-model="settings.backup_retention" type="number">
-                    <label>Порт панели (после смены перезапустите)</label>
-                    <input v-model="settings.panel_port" type="number">
+                    <label>Порт панели (задаётся при установке: PANEL_PORT)</label>
+                    <input v-model="settings.panel_port" type="number" disabled>
                     <label>Интервал проверок живучести, сек (15–3600)</label>
                     <input v-model="settings.health_interval" type="number">
                     <UiCheckbox v-model="settings.fm_restricted">
@@ -494,7 +519,8 @@ onMounted(() => {
                       Публичная страница <span class="mono">/status</span> для внешних мониторингов (JSON без секретов)
                     </UiCheckbox>
                     <div class="faint" style="font-size:11.5px;margin-top:4px">По умолчанию включён «Простой» режим: скрыты инструменты для опытных, интерфейс короче.</div>
-                    <button class="btn primary" style="margin-top:12px" @click="settingsSave()">
+                    <button class="btn primary" style="margin-top:12px"
+                            :disabled="!settingsLoaded" @click="settingsSave()">
                       <UiIcon name="check" :size="15" /> Сохранить
                     </button>
                   </div>
@@ -586,7 +612,7 @@ onMounted(() => {
                   что ваш текущий IP в списке, прежде чем сохранять.
                 </div>
                 <button class="btn primary" style="margin-top:10px"
-                        @click="settingsSave()">
+                        :disabled="!settingsLoaded" @click="settingsSave()">
                   <UiIcon name="check" :size="15" /> Сохранить политику</button>
               </div>
               <div class="card">
@@ -644,7 +670,10 @@ onMounted(() => {
                   <div class="field"><label>SMTP-сервер (например smtp.yandex.ru)</label><input v-model="ntEmail.host" type="text"></div>
                   <div class="field"><label>Порт (465 — SSL, 587 — STARTTLS)</label><input v-model="ntEmail.port" type="number"></div>
                   <div class="field"><label>Логин SMTP</label><input v-model="ntEmail.user" type="text"></div>
-                  <div class="field"><label>Пароль SMTP (или пароль приложения)</label><input v-model="ntEmail.pass" type="password"></div>
+                  <div class="field"><label>Пароль SMTP (или пароль приложения)
+                    <span v-if="ntEmailPassSet" class="faint">— уже задан, оставьте пустым, чтобы не менять</span>
+                  </label><input v-model="ntEmail.pass" type="password"
+                                 autocomplete="new-password" placeholder="оставьте пустым, чтобы не менять"></div>
                   <div class="field"><label>От кого (адрес в письме)</label><input v-model="ntEmail.from" type="text"></div>
                   <div class="field"><label>Кому присылать уведомления</label><input v-model="ntEmail.to" type="text"></div>
                 </div>
@@ -653,7 +682,10 @@ onMounted(() => {
                   Telegram (бот)
                 </UiCheckbox>
                 <div v-show="ntTg.enabled" style="margin:4px 0 8px">
-                  <div class="field"><label>Токен бота (от @BotFather)</label><input v-model="ntTg.token" type="text"></div>
+                  <div class="field"><label>Токен бота (от @BotFather)
+                    <span v-if="ntTgTokenSet" class="faint">— уже задан, оставьте пустым, чтобы не менять</span>
+                  </label><input v-model="ntTg.token" type="password"
+                                 autocomplete="new-password" placeholder="оставьте пустым, чтобы не менять"></div>
                   <div class="field"><label>Chat ID (узнать у @userinfobot)</label><input v-model="ntTg.chat" type="text"></div>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">

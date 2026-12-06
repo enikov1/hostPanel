@@ -22,6 +22,18 @@ TEXT_EXT = (".txt", ".log", ".conf", ".json", ".yaml", ".yml", ".xml",
             ".cnf")
 
 
+def is_link(path):
+    """Симлинк или Windows junction (islink() junction не всегда ловит)."""
+    try:
+        if os.path.islink(path):
+            return True
+        if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _entry_stat(full, name):
     st = os.lstat(full)
     is_dir = statmod.S_ISDIR(st.st_mode)
@@ -164,6 +176,40 @@ def move(src, dest_dir):
         return False, str(e)
 
 
+def copy_tree_safe(src_root, dst_root):
+    """Копия дерева с отказом от симлинков.
+
+    Код сайта/PHP может создать в docroot ссылку на /etc или state.json;
+    shutil.copytree(symlinks=False) следует таким ссылкам и выносит
+    root-файлы в новый docroot. Здесь ссылки пропускаются, а их список
+    возвращается вызывающему для предупреждения.
+    """
+    skipped = []
+
+    def walk(src, dst):
+        os.makedirs(dst, exist_ok=True)
+        with os.scandir(src) as it:
+            for entry in it:
+                sp = entry.path
+                dp = os.path.join(dst, entry.name)
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_link(sp):
+                    skipped.append(os.path.relpath(sp, src_root))
+                elif statmod.S_ISDIR(st.st_mode):
+                    walk(sp, dp)
+                elif statmod.S_ISREG(st.st_mode):
+                    try:
+                        shutil.copy2(sp, dp, follow_symlinks=False)
+                    except OSError:
+                        skipped.append(os.path.relpath(sp, src_root))
+
+    walk(src_root, dst_root)
+    return skipped
+
+
 def copy(src, dest_dir):
     """Копирование файла/папки в другую папку."""
     base = os.path.basename(src.rstrip("/"))
@@ -177,9 +223,14 @@ def copy(src, dest_dir):
         return False, "нельзя копировать папку внутрь самой себя"
     if os.path.exists(dest):
         return False, "в папке уже есть объект с именем " + base
+    if is_link(src):
+        return False, "копирование симлинков отключено"
     try:
         if os.path.isdir(src):
-            shutil.copytree(src, dest)
+            skipped = copy_tree_safe(src, dest)
+            if skipped:
+                return True, ("%s (пропущено симлинков: %d)"
+                              % (dest, len(skipped)))
         else:
             shutil.copy2(src, dest)
         return True, dest
@@ -256,10 +307,14 @@ def zip_paths(paths, dest):
                 dest += ".zip"
             with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
                 for p in paths:
+                    if is_link(p):
+                        continue  # не вытаскиваем содержимое ссылок наружу
                     if os.path.isdir(p):
                         for root, _dirs, files in os.walk(p):
                             for fn in files:
                                 fp = os.path.join(root, fn)
+                                if is_link(fp):
+                                    continue
                                 z.write(fp, os.path.relpath(
                                     fp, os.path.dirname(p)))
                     else:

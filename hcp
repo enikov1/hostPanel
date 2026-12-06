@@ -61,7 +61,8 @@ import urllib.error
 import urllib.request
 
 HCP_URL = os.environ.get("HCP_URL", "http://127.0.0.1:8080").rstrip("/")
-HCP_HOME = os.environ.get("HCP_HOME", "/opt/hostpanel")
+HCP_HOME = (os.environ.get("HCP_HOME") or
+            os.environ.get("PANEL_HOME") or "/opt/hostpanel")
 TOKEN_FILE = os.environ.get("HCP_TOKEN_FILE",
                             os.path.join(HCP_HOME, "cli-token"))
 
