@@ -188,14 +188,74 @@ def system_certbot_version():
     return lines[0] if lines else ""
 
 
-def _apt_install(pkg, log):
-    log("устанавливаю пакет %s…" % pkg)
-    code, out, err = run(
-        ["apt-get", "install", "-y", pkg], timeout=900, as_root=True,
-        env={"DEBIAN_FRONTEND": "noninteractive"})
+def _apt_try(pkg, log):
+    """apt-get install с повтором после apt-get update. True при успехе."""
+    for attempt in (0, 1):
+        log("устанавливаю пакет %s…" % pkg)
+        code, out, err = run(
+            ["apt-get", "install", "-y", pkg], timeout=900, as_root=True,
+            env={"DEBIAN_FRONTEND": "noninteractive"})
+        if code == 0:
+            log("пакет %s установлен" % pkg)
+            return True
+        if attempt == 0:
+            log("не удалось: %s; обновляю индексы apt…"
+                % (err or out or "")[-160:])
+            run(["apt-get", "update", "-qq"], timeout=600, as_root=True,
+                env={"DEBIAN_FRONTEND": "noninteractive"})
+    log("не удалось установить %s: %s" % (pkg, (err or out or "")[-200:]))
+    return False
+
+
+def _python_xy():
+    code, out, _ = run(
+        ["python3", "-c",
+         "import sys; print('%d.%d' % sys.version_info[:2])"], timeout=20)
+    return out.strip() if code == 0 else ""
+
+
+def _install_venv_support(log):
+    """python3-venv и python3.X-venv (иначе создание venv падает)."""
+    ver = _python_xy()
+    pkgs = []
+    if ver:
+        pkgs.append("python3.%s-venv" % ver)
+    pkgs.append("python3-venv")
+    for pkg in pkgs:
+        if _apt_try(pkg, log):
+            return True
+    return False
+
+
+def _create_venv(tools, log):
+    """Создаёт venv; при ошибке доставляет python3.X-venv и повторяет."""
+    # недоделанный venv от прошлой попытки мешает повтору
+    shutil.rmtree(tools["dir"], ignore_errors=True)
+    log("создаю отдельный venv для certbot…")
+    code, out, err = run(["python3", "-m", "venv", tools["dir"]],
+                         timeout=180, as_root=True)
     if code != 0:
-        raise RuntimeError("не удалось установить %s: %s"
-                           % (pkg, (err or out or "")[-300:]))
+        log("venv не создался: %s" % (err or out or "")[-300:])
+        if not _install_venv_support(log):
+            raise RuntimeError(
+                "не удалось установить python3-venv — проверьте apt и "
+                "повторите: %s" % (err or out or "")[-250:])
+        shutil.rmtree(tools["dir"], ignore_errors=True)
+        log("повторяю создание venv…")
+        code, out, err = run(["python3", "-m", "venv", tools["dir"]],
+                             timeout=180, as_root=True)
+        if code != 0:
+            raise RuntimeError("не удалось создать venv: %s"
+                               % (err or out or "")[-300:])
+    pip = tools["pip"]
+    if not os.path.exists(pip):
+        py = os.path.join(tools["dir"], "bin", "python3")
+        log("pip в venv отсутствует — запускаю ensurepip…")
+        code, out, err = run([py, "-m", "ensurepip", "--upgrade"],
+                             timeout=300, as_root=True)
+        if code != 0:
+            raise RuntimeError("не удалось установить pip в venv: %s"
+                               % (err or out or "")[-300:])
 
 
 def ensure_certbot(log=_log):
@@ -210,18 +270,7 @@ def ensure_certbot(log=_log):
     tools = certbot_paths()
     os.makedirs(tools["dir"], exist_ok=True)
     if not os.path.exists(tools["bin"]):
-        code, _out, _err = run(["python3", "-m", "venv", "--help"],
-                               timeout=30)
-        if code != 0:
-            _apt_install("python3-venv", log)
-        if os.path.isdir(tools["dir"]) and not os.path.exists(tools["bin"]):
-            shutil.rmtree(tools["dir"], ignore_errors=True)
-        log("создаю отдельный venv для certbot…")
-        code, out, err = run(["python3", "-m", "venv", tools["dir"]],
-                             timeout=180, as_root=True)
-        if code != 0:
-            raise RuntimeError("не удалось создать venv: %s"
-                               % (err or out)[-300:])
+        _create_venv(tools, log)
     log("устанавливаю certbot %s (pip)…" % CERTBOT_SPEC)
     run([tools["pip"], "install", "--no-cache-dir", "--upgrade", "pip"],
         timeout=600, as_root=True)
