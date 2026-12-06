@@ -9,6 +9,7 @@ import os
 import re
 import hashlib
 import threading
+from pathlib import Path
 
 from .. import config
 from ..context import CTX, run, have
@@ -781,7 +782,10 @@ def ensure_admin_placeholder_tls():
     """
     if CTX.demo:
         return True, ""
-    path = "/etc/nginx/sites-available/hostpanel-admin.conf"
+    admin_root = Path("/etc/nginx/sites-available").resolve()
+    path = (admin_root / "hostpanel-admin.conf").resolve()
+    if path.parent != admin_root or not path.is_relative_to(admin_root):
+        return False, "некорректный путь конфига nginx"
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
@@ -790,12 +794,12 @@ def ensure_admin_placeholder_tls():
     ips = set()
     for site in CTX.store.data.get("sites", []):
         ip = str(site.get("ip") or "").strip()
-        if ip and ":" not in ip:
+        if utils.valid_ip(ip):
             ips.add(ip)
     code, out, _ = run(["hostname", "-I"], timeout=10)
     if code == 0:
         for ip in (out or "").split():
-            if ":" not in ip and not ip.startswith("127."):
+            if utils.valid_ip(ip) and not ip.startswith("127."):
                 ips.add(ip)
     if not ips:
         return True, ""
