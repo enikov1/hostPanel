@@ -8,6 +8,7 @@ import { confirmDlg } from '../lib/confirm';
 import UiIcon from '../components/UiIcon.vue';
 import AppModal from '../components/AppModal.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
+import IpBadge from '../components/IpBadge.vue';
 
 interface FwRule {
   number: number;
@@ -18,6 +19,10 @@ interface FwRule {
   source: string;
   from: string;
   comment: string;
+  source_info?: {
+    country_code?: string; country_name?: string;
+    cloudflare?: boolean; private?: boolean;
+  };
 }
 
 const active = ref(false);
@@ -179,7 +184,10 @@ onMounted(load);
               <td><span class="pill gray">{{ (r.proto || 'tcp').toUpperCase() }}</span></td>
               <td><span class="pill" :class="actionCls(r.action)">{{ actionText(r.action) }}</span></td>
               <td class="muted">{{ dirText(r.direction) }}</td>
-              <td class="mono">{{ r.from }}</td>
+              <td class="mono">
+                <IpBadge v-if="r.source_info" :ip="r.source" :info="r.source_info" compact />
+                <template v-else>{{ r.from }}</template>
+              </td>
               <td class="muted">{{ r.comment || '' }}</td>
               <td>
                 <div class="actions-cell">

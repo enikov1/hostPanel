@@ -12,6 +12,7 @@ import { confirmDlg } from '../../lib/confirm';
 import UiIcon from '../../components/UiIcon.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
+import IpBadge from '../../components/IpBadge.vue';
 import { siteState } from './siteShared';
 import { isValidIp as isValidIpStrict } from '../../lib/net';
 
@@ -463,6 +464,14 @@ function banSiteCandidate(c: any): void {
     toast('Сначала включите автобан на странице «Автобан»', 'err');
     return;
   }
+  if (c.cloudflare) {
+    toast('Это IP Cloudflare (edge-сервер) — бан заблокирует посетителей', 'err');
+    return;
+  }
+  if (c.bot) {
+    toast('Это IP поискового робота (' + c.bot + ') — банить нельзя', 'err');
+    return;
+  }
   confirmDlg('Забанить IP?',
     c.ip + ' — ' + c.count + ' подозрительных запросов. Бан на 24 часа ' +
     'и сразу на всех сайтах (общий фильтр).',
@@ -906,13 +915,15 @@ async function secSave(): Promise<void> {
           <div class="faint" style="font-size:12px;margin-bottom:4px">
             Кандидаты этого сайта за 24 часа:</div>
           <div v-for="c in f2bCandidates" :key="c.ip" class="rule-row">
-            <span class="mono"><b>{{ c.ip }}</b></span>
+            <IpBadge :ip="c.ip" :info="c" compact />
             <span class="faint">{{ c.count }} · {{ c.reason }}</span>
             <span class="spacer"></span>
             <button class="btn sm danger"
-                    :disabled="quickBanning || c.banned || (f2b && !f2b.settings?.enabled)"
+                    :disabled="quickBanning || c.banned || !!c.bot || !!c.cloudflare ||
+                               (f2b && !f2b.settings?.enabled)"
+                    :title="c.bot ? 'Поисковый робот не банится' : (c.cloudflare ? 'IP Cloudflare банить нельзя' : '')"
                     @click="banSiteCandidate(c)">
-              {{ c.banned ? 'Забанен' : 'Забанить' }}</button>
+              {{ c.banned ? 'Забанен' : (c.bot ? 'Робот' : (c.cloudflare ? 'Cloudflare' : 'Забанить')) }}</button>
           </div>
         </div>
       </div>

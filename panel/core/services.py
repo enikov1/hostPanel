@@ -7,6 +7,7 @@ import shlex
 from .. import config
 from ..context import CTX, run, have
 from .. import utils
+from . import geo
 
 SERVICE_LIST = ["nginx", "apache2", "mariadb", "mysql", "php8.3-fpm",
                 "php8.2-fpm", "php8.1-fpm", "php8.0-fpm", "php7.4-fpm",
@@ -370,6 +371,10 @@ def firewall_status():
                           "action": action, "direction": direction,
                           "source": source, "from": frm,
                           "comment": comment})
+        for rule in rules:
+            info = geo.decorate(rule.get("source") or "")
+            if info:
+                rule["source_info"] = info
         banned = []
         try:
             from . import f2b

@@ -14,6 +14,7 @@ from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
     health, confeditor, packages, jobs, files as files_mod, \
     ftp as ftp_mod, sftp as sftp_mod, dns as dns_mod
 from ..core import f2b as f2b_mod
+from ..core import geo as geo_mod
 from ..core import ips as ips_mod
 from ..core import cdn as cdn_mod
 from .router import get, post, ok, err, done, site_or_404
@@ -132,6 +133,8 @@ def list_sites(handler, qs):
         d["disk_hist"] = h[-90:]
         d["security_status"] = security.security_status(
             s.get("security") or {})
+        if s.get("ip"):
+            d["ip_info"] = geo_mod.decorate(s["ip"])
         out.append(d)
     return ok(sites=out)
 

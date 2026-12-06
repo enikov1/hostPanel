@@ -9,6 +9,7 @@ import { api } from '../api/client';
 import { toast, toastErr } from '../lib/toast';
 import { me } from '../stores';
 import UiIcon from '../components/UiIcon.vue';
+import IpBadge from '../components/IpBadge.vue';
 import TabOverview from './site/TabOverview.vue';
 import TabEngine from './site/TabEngine.vue';
 import TabPhp from './site/TabPhp.vue';
@@ -199,7 +200,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="sh-meta">
           <span v-if="siteState.site.ip" class="faint">IP:
-            <b class="mono">{{ siteState.site.ip }}</b></span>
+            <IpBadge :ip="siteState.site.ip" :info="siteState.site.ip_info" compact /></span>
           <span v-else class="faint">IP: все адреса</span>
           <span class="faint">·</span>
           <span class="faint">{{ siteState.site.docroot }}</span>

@@ -20,7 +20,8 @@ from .. import config
 from .. import utils
 from ..context import CTX, have, run
 from ..state import default_autoban
-from . import stats, templates
+from . import bots, cdn, geo, stats, templates
+from .bots import GOOD_BOT_UA
 
 JAIL = "hostpanel-sites"
 PANEL_JAIL = "hostpanel"
@@ -53,20 +54,6 @@ TOOL_UA_RE = re.compile(
 STATIC_RE = re.compile(
     r"(?i)\.(?:png|jpe?g|gif|webp|svg|ico|bmp|css|js|mjs|map"
     r"|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|pdf)(?:$|\?)")
-
-# Поисковые и «превью»-роботы: их не баним даже за мусорный путь.
-# Проверка по UA (как в WAF панели); подделка UA даёт обход автобана,
-# но такие запросы всё равно режет WAF/nginx.
-GOOD_BOT_UA = (
-    "googlebot|google-inspectiontool|storebot-google|googleother"
-    "|bingbot|bingpreview|adidxbot|duckduckbot|yandexbot|yandeximages"
-    "|baiduspider|applebot|sogou|exabot|ia_archiver|slurp|qwantify"
-    "|seznambot|facebookexternalhit|twitterbot|linkedinbot"
-    "|pinterestbot|telegrambot|whatsapp|discordbot"
-    "|gptbot|claudebot|claude-web|perplexitybot|ccbot|bytespider"
-    "|amazonbot|petalbot"
-)
-GOOD_BOT_RE = re.compile(r"(?i)(?:%s)" % GOOD_BOT_UA)
 
 
 # ---------------------------------------------------------------- настройки --
@@ -278,6 +265,18 @@ def _escape_percent(text):
 
 
 def _ignore_ips(s):
+    ips = ["127.0.0.1/8", "::1"]
+    # Cloudflare edge нельзя банить: за одним IP стоят тысячи посетителей
+    ips.extend(cdn.CF_NETWORKS)
+    for item in s.get("ignoreip") or []:
+        item = str(item).strip()
+        if item and item not in ips:
+            ips.append(item)
+    return ips
+
+
+def _user_ignore_ips(s):
+    """Только локальные и явно заданные адреса (для «кандидатов»)."""
     ips = ["127.0.0.1/8", "::1"]
     for item in s.get("ignoreip") or []:
         item = str(item).strip()
@@ -543,6 +542,11 @@ def status():
         rec = man.get(row["ip"]) or {}
         row["manual"] = bool(rec)
         row["reason"] = str(rec.get("reason") or "")[:200]
+        info = geo.decorate(row["ip"])
+        row["country_code"] = info.get("country_code", "")
+        row["country_name"] = info.get("country_name", "")
+        row["cloudflare"] = bool(info.get("cloudflare"))
+        row["bot"] = ""
     return {"available": available, "demo": False, "settings": s,
             "jail": {"name": JAIL,
                      "exists": any(j["name"] == JAIL for j in jails),
@@ -550,6 +554,7 @@ def status():
             "jails": jails, "banned": banned, "files": files,
             "events": events(50) if available else [],
             "configs": _configs(s),
+            "geo_available": geo.available(),
             "total_banned": sum(j["currently_banned"] for j in jails)}
 
 
@@ -565,9 +570,14 @@ def _demo_status(s):
     if s.get("enabled"):
         for ip in _demo_ips():
             rec = manual.get(ip) or {}
+            info = geo.decorate(ip)
             banned.append({"ip": ip, "jail": JAIL, "remaining": 3500,
                            "until": "", "manual": bool(rec),
-                           "reason": str(rec.get("reason") or "")[:200]})
+                           "reason": str(rec.get("reason") or "")[:200],
+                           "bot": "",
+                           "country_code": info.get("country_code", ""),
+                           "country_name": info.get("country_name", ""),
+                           "cloudflare": bool(info.get("cloudflare"))})
     return {"available": True, "demo": True, "settings": s,
             "jail": {"name": JAIL, "exists": bool(s.get("enabled")),
                      "enabled": bool(s.get("enabled"))},
@@ -581,6 +591,7 @@ def _demo_status(s):
                         "jail": JAIL} for ip in
                        (_demo_ips() if s.get("enabled") else [])],
             "configs": _configs(s),
+            "geo_available": geo.available(),
             "total_banned": len(banned)}
 
 
@@ -604,6 +615,9 @@ def ban(ip, seconds=86400, reason=""):
     ip = str(ip or "").strip()
     if not _valid_ip(ip):
         return False, "некорректный IP-адрес"
+    if cdn.is_cloudflare_ip(ip):
+        return False, ("это IP Cloudflare (edge-сервер, не посетитель) — "
+                       "бан заблокирует сайт для многих людей")
     seconds, error = _as_int(seconds, 60, PERMANENT, "срок бана")
     if error:
         return False, error
@@ -694,8 +708,15 @@ def events(limit=50):
     if CTX.demo:
         if not get_settings().get("enabled"):
             return []
-        return [{"ts": utils.now_str(), "action": "ban", "ip": ip,
-                 "jail": JAIL} for ip in _demo_ips()[-limit:]]
+        out = []
+        for ip in _demo_ips()[-limit:]:
+            info = geo.decorate(ip)
+            out.append({"ts": utils.now_str(), "action": "ban", "ip": ip,
+                        "jail": JAIL,
+                        "country_code": info.get("country_code", ""),
+                        "country_name": info.get("country_name", ""),
+                        "cloudflare": bool(info.get("cloudflare"))})
+        return out
     lines = []
     try:
         size = os.path.getsize(F2B_LOG)
@@ -720,9 +741,13 @@ def events(limit=50):
         action = m.group(3).lower().replace("restore ", "")
         if action not in ("ban", "unban"):
             continue
+        info = geo.decorate(m.group(4))
         out.append({"ts": m.group(1).replace("T", " ")[:19],
                     "action": action, "ip": m.group(4),
-                    "jail": m.group(2)})
+                    "jail": m.group(2),
+                    "country_code": info.get("country_code", ""),
+                    "country_name": info.get("country_name", ""),
+                    "cloudflare": bool(info.get("cloudflare"))})
         if len(out) >= limit:
             break
     return out
@@ -758,8 +783,6 @@ def _log_ts(text):
 
 def _noise_reason(code, url, ua):
     url = url or ""
-    if ua and GOOD_BOT_RE.search(ua):
-        return None
     # 403/429 на статику — это hotlink-защита, а не сканер: не баним
     # (тот же ignoreregex действует и в самом fail2ban-фильтре).
     if code in ("403", "429") and STATIC_RE.search(url):
@@ -779,7 +802,7 @@ def _noise_reason(code, url, ua):
 
 def _ignored_networks(settings):
     nets = []
-    for item in _ignore_ips(settings):
+    for item in _user_ignore_ips(settings):
         try:
             nets.append(ipaddress.ip_network(item, strict=False))
         except ValueError:
@@ -825,13 +848,21 @@ def candidates(hours=24, site_id=None, limit=50):
                 continue
             if _is_ignored(ip, nets):
                 continue
+            bot = bots.bot_name(ua)
+            info = geo.decorate(ip)
             row = agg.get(ip)
             if row is None:
                 agg[ip] = {"ip": ip, "count": 1, "last": tstr,
                            "_ts": ts or 0, "site": site.get("domain", ""),
-                           "sample": (url or "")[:160], "reason": reason}
+                           "sample": (url or "")[:160], "reason": reason,
+                           "bot": bot,
+                           "country_code": info.get("country_code", ""),
+                           "country_name": info.get("country_name", ""),
+                           "cloudflare": bool(info.get("cloudflare"))}
             else:
                 row["count"] += 1
+                if bot:
+                    row["bot"] = bot
                 if ts is not None and ts >= row["_ts"]:
                     row["_ts"] = ts
                     row["last"] = tstr
@@ -841,7 +872,8 @@ def candidates(hours=24, site_id=None, limit=50):
     banned = set()
     if not CTX.demo and have("fail2ban-client"):
         banned = set(_all_banned((JAIL, PANEL_JAIL)))
-    rows = sorted(agg.values(), key=lambda r: (-r["count"], r["ip"]))
+    rows = sorted(agg.values(), key=lambda r: (
+        1 if r.get("cloudflare") else 0, -r["count"], r["ip"]))
     for row in rows:
         row["banned"] = row["ip"] in banned
         row.pop("_ts", None)

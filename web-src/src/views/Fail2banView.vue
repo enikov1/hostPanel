@@ -10,24 +10,33 @@ import { isValidIp, isValidNet } from '../lib/net';
 import UiIcon from '../components/UiIcon.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
+import IpBadge from '../components/IpBadge.vue';
 
 interface BanRow {
   ip: string; jail: string; remaining: number | null; until: string;
   manual: boolean; reason: string;
+  country_code?: string; country_name?: string;
+  cloudflare?: boolean; bot?: string;
 }
 interface JailRow {
   name: string; exists: boolean; currently_banned: number;
   total_banned: number; files: string[];
 }
-interface EventRow { ts: string; action: string; ip: string; jail: string }
+interface EventRow {
+  ts: string; action: string; ip: string; jail: string;
+  country_code?: string; country_name?: string; cloudflare?: boolean;
+}
 interface CandidateRow {
   ip: string; count: number; last: string; site: string;
   sample: string; reason: string; banned: boolean;
+  country_code?: string; country_name?: string;
+  cloudflare?: boolean; bot?: string;
 }
 interface F2bStatus {
   available: boolean; demo: boolean; settings: any; jail: any;
   jails: JailRow[]; banned: BanRow[]; files: string[];
   events: EventRow[]; configs: any; total_banned: number;
+  geo_available?: boolean;
   client_ip?: string;
 }
 
@@ -89,6 +98,9 @@ const filesText = computed(() => {
   const n = status.value?.files?.length || 0;
   return n ? n + ' лог(ов) в фильтре' : 'логи пока не подключены';
 });
+
+const hasCfCandidates = computed(() =>
+  candidates.value.some((c) => c.cloudflare));
 
 const enabledModel = computed<boolean>({
   get: () => form.enabled,
@@ -287,6 +299,14 @@ function banCandidate(c: CandidateRow): void {
     toast('Сначала включите автобан и сохраните настройки', 'err');
     return;
   }
+  if (c.cloudflare) {
+    toast('Это IP Cloudflare (edge-сервер) — бан заблокирует посетителей', 'err');
+    return;
+  }
+  if (c.bot) {
+    toast('Это IP поискового робота (' + c.bot + ') — банить нельзя', 'err');
+    return;
+  }
   confirmDlg('Забанить IP?',
     c.ip + ' — ' + c.count + ' подозрительных запросов (сайт ' +
     (c.site || '—') + '). Бан на 24 часа.',
@@ -341,6 +361,12 @@ onBeforeUnmount(() => {
     <div v-if="status && !available" class="notice warn" style="margin-bottom:12px">
       fail2ban не установлен. Автобан не сможет работать — установите пакет в
       разделе <router-link to="/software">«Установка ПО»</router-link>.
+    </div>
+    <div v-if="status && status.geo_available === false"
+         class="notice warn" style="margin-bottom:12px">
+      База стран GeoLite2 не установлена — флаги рядом с IP не показываются.
+      Установите «GeoLite2 / geoip2» в разделе
+      <router-link to="/software">«Установка ПО»</router-link>.
     </div>
 
     <div class="card" style="margin-bottom:12px">
@@ -489,7 +515,7 @@ onBeforeUnmount(() => {
           </tr></thead>
           <tbody>
             <tr v-for="row in status?.banned || []" :key="row.jail + row.ip">
-              <td class="mono"><b>{{ row.ip }}</b></td>
+              <td><IpBadge :ip="row.ip" :info="row" compact /></td>
               <td class="muted mono">{{ row.jail }}</td>
               <td>{{ fmtLeft(row.remaining) }}</td>
               <td class="muted">
@@ -544,6 +570,11 @@ onBeforeUnmount(() => {
           <UiIcon name="refresh" :size="13" />
           {{ candLoading ? 'Сканирую…' : 'Обновить' }}</button>
       </div>
+      <div v-if="hasCfCandidates" class="notice info" style="margin:8px 0">
+        В логах видны IP Cloudflare — это edge-серверы, их банить нельзя.
+        Чтобы видеть реальные IP посетителей, откройте сайт → «Фильтры» →
+        «Применить правила»: панель добавит доверие к CF-Connecting-IP.
+      </div>
       <div class="twrap">
         <table>
           <thead><tr>
@@ -552,8 +583,8 @@ onBeforeUnmount(() => {
           </tr></thead>
           <tbody>
             <tr v-for="c in candidates" :key="c.ip">
-              <td class="mono">
-                <b>{{ c.ip }}</b>
+              <td>
+                <IpBadge :ip="c.ip" :info="c" compact />
                 <span v-if="c.banned" class="pill err" style="margin-left:6px">забанен</span>
               </td>
               <td class="muted">{{ c.site || '—' }}</td>
@@ -563,9 +594,11 @@ onBeforeUnmount(() => {
                   text-overflow:ellipsis;white-space:nowrap" :title="c.sample">
                 {{ c.sample }}</td>
               <td><div class="actions-cell">
-                <button class="btn sm" :disabled="!available || !autobanOn || c.banned"
+                <button class="btn sm"
+                        :disabled="!available || !autobanOn || c.banned || !!c.bot || !!c.cloudflare"
+                        :title="c.bot ? 'Поисковый робот не банится' : (c.cloudflare ? 'IP Cloudflare банить нельзя' : '')"
                         @click="banCandidate(c)">
-                  {{ c.banned ? 'Забанен' : 'Забанить' }}</button>
+                  {{ c.banned ? 'Забанен' : (c.bot ? 'Робот' : (c.cloudflare ? 'Cloudflare' : 'Забанить')) }}</button>
               </div></td>
             </tr>
           </tbody>
@@ -577,6 +610,7 @@ onBeforeUnmount(() => {
       <div class="faint" style="font-size:11.5px;padding:8px 4px">
         Считаются 4xx на разведочные пути, инъекции в параметрах и 403 с
         пустым/инструментальным User-Agent. Уже забаненные тоже показываются.
+        IP Cloudflare (edge) и поисковые роботы помечены и не банятся.
       </div>
     </div>
 
@@ -594,7 +628,7 @@ onBeforeUnmount(() => {
                 <span class="pill" :class="e.action === 'ban' ? 'err' : 'ok'">
                   {{ e.action === 'ban' ? 'бан' : 'разбан' }}</span>
               </td>
-              <td class="mono">{{ e.ip }}</td>
+              <td><IpBadge :ip="e.ip" :info="e" compact /></td>
               <td class="muted mono">{{ e.jail }}</td>
             </tr>
           </tbody>

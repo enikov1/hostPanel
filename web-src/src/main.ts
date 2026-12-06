@@ -2,6 +2,7 @@ import { createApp, type Directive } from 'vue';
 import App from './App.vue';
 import { router } from './router';
 import './app.css';
+import 'flag-icons/css/flag-icons.min.css';
 import { applyTheme } from './lib/theme';
 
 /* Мобильная адаптация таблиц: заголовки thead -> data-l у ячеек

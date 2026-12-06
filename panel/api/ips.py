@@ -2,13 +2,17 @@
 """API: IP-адреса сервера — список, сведения, IP по умолчанию."""
 from ..context import CTX
 from ..core import ips as ips_mod
+from ..core import geo
 from .router import get, post, ok, err, done
 
 
 @get("/api/ips")
 def ips_list(handler, qs):
     """Все IP сервера: роль, владелец, использование сайтами, пулы."""
-    return ok(**ips_mod.list_all())
+    data = ips_mod.list_all()
+    for row in data.get("ips") or []:
+        row["ip_info"] = geo.decorate(row.get("ip") or "")
+    return ok(**data)
 
 
 @post("/api/ips/save")

@@ -2,13 +2,15 @@
 /* ============ Вкладка «Логи» карточки сайта: access/error + фильтры ============
    Один журнал активен, одна кнопка очистки — для активного журнала.
    Автообновление, раздельные фильтры, явные пустые состояния. */
-import { nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
 import { confirmDlg } from '../../lib/confirm';
 import UiIcon from '../../components/UiIcon.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
+import IpBadge from '../../components/IpBadge.vue';
+import { botNameFromUa } from '../../lib/geo';
 import { siteState } from './siteShared';
 
 const logKind = ref<'access' | 'error'>('access');
@@ -16,6 +18,39 @@ const lines = ref<string[]>([]);
 const total = ref(0);
 const loaded = ref(false);
 const logBox = ref<HTMLElement | null>(null);
+const ipMap = ref<Record<string, any>>({});
+
+/** IP из строки лога: первый IPv4 (access — в начале, error — в тексте). */
+function extractIp(line: string): string {
+  const m = String(line || '').match(/\b((?:\d{1,3}\.){3}\d{1,3})\b/);
+  return m ? m[1] : '';
+}
+
+const logRows = computed(() =>
+  lines.value.map((l) => {
+    const m = String(l).match(/"([^"]*)"\s*$/);
+    return { l, ip: extractIp(l), bot: m ? botNameFromUa(m[1]) : '' };
+  }));
+
+function rowInfo(r: { ip: string; bot: string }): any {
+  const base = ipMap.value[r.ip] || {};
+  return r.bot ? { ...base, bot: r.bot } : base;
+}
+
+async function loadLogIps(src: string[]): Promise<void> {
+  const ips = Array.from(new Set(src.map(extractIp).filter(Boolean)))
+    .slice(0, 200);
+  if (!ips.length) {
+    ipMap.value = {};
+    return;
+  }
+  try {
+    const d = await api('/api/geo?ips=' + encodeURIComponent(ips.join(',')));
+    ipMap.value = d.ips || {};
+  } catch {
+    ipMap.value = {};
+  }
+}
 
 /* фильтры */
 const fQ = ref('');
@@ -61,6 +96,7 @@ async function renderLogBox(d: any): Promise<void> {
   lines.value = d.lines || [];
   total.value = d.total || 0;
   loaded.value = true;
+  void loadLogIps(lines.value);
   await nextTick(() => {
     if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight;
   });
@@ -216,7 +252,12 @@ onBeforeUnmount(() => {
     <div ref="logBox" class="logbox">
       <template v-if="!loaded">Выберите журнал…</template>
       <template v-else-if="lines.length">
-        <div v-for="(l, i) in lines" :key="i" :class="lineCls(l)">{{ l }}</div>
+        <div v-for="(r, i) in logRows" :key="i"
+             :class="[lineCls(r.l), 'logline']">
+          <IpBadge v-if="r.ip" :ip="r.ip" :info="rowInfo(r)"
+                   flag-only :show-ip="false" />
+          <span class="logtext">{{ r.l }}</span>
+        </div>
       </template>
       <template v-else>
         <div style="padding:18px;text-align:center;color:var(--muted)">
@@ -227,3 +268,8 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.logline{display:flex;align-items:flex-start;gap:6px}
+.logtext{white-space:pre-wrap;word-break:break-word;min-width:0}
+</style>

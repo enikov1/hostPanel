@@ -9,6 +9,7 @@ import subprocess
 from .. import config
 from ..context import CTX
 from .. import utils
+from . import bots, geo
 
 ACCESS_RE = re.compile(
     r'^(\S+) \S+ \S+ \[([^\]]+)\] "([A-Z]+) ([^"]*?) [^"]*" (\d{3}) (\d+|-) '
@@ -19,7 +20,7 @@ def _parse_access_lines(lines, filtr=None):
     """Разбирает строки combined-лога -> агрегаты (с необязательным фильтром)."""
     st = {"requests": 0, "bytes": 0, "codes": {}, "urls": {}, "ips": {},
           "daily": {}, "bots": 0, "methods": {}, "refs": {}, "hours": {},
-          "uas": {}}
+          "uas": {}, "ip_bots": {}}
     for line in lines:
         m = ACCESS_RE.match(line)
         if not m:
@@ -35,6 +36,9 @@ def _parse_access_lines(lines, filtr=None):
         is_bot = bool(re.search(r"bot|crawler|spider|slurp", ua, re.I))
         if is_bot:
             st["bots"] += 1
+        search_bot = bots.bot_name(ua)
+        if search_bot:
+            st["ip_bots"][ip] = search_bot
         if meth:
             st["methods"][meth] = st["methods"].get(meth, 0) + 1
         if ref and ref != "-":
@@ -109,12 +113,14 @@ def _merge_stats(dst, src):
             else:
                 dst.setdefault(key, {})[k] = \
                     dst[key].get(k, 0) + v
+    for k, v in src.get("ip_bots", {}).items():
+        dst.setdefault("ip_bots", {})[k] = v
 
 
 def _empty_agg():
     return {"requests": 0, "bytes": 0, "bots": 0, "codes": {}, "urls": {},
             "ips": {}, "daily": {}, "methods": {}, "refs": {}, "hours": {},
-            "uas": {}}
+            "uas": {}, "ip_bots": {}}
 
 
 def _stats_payload(agg, days, filtered=False):
@@ -126,6 +132,14 @@ def _stats_payload(agg, days, filtered=False):
                "requests": agg["daily"].get(d, {}).get("requests", 0),
                "bytes": agg["daily"].get(d, {}).get("bytes", 0)}
               for d in day_keys]
+    top_ips = sorted(agg["ips"].items(), key=lambda x: -x[1])[:10]
+    ip_info = {}
+    for ip, _count in top_ips:
+        info = geo.decorate(ip)
+        bot = agg.get("ip_bots", {}).get(ip, "")
+        if bot:
+            info["bot"] = bot
+        ip_info[ip] = info
     return {
         "requests": agg["requests"],
         "bytes": agg["bytes"],
@@ -133,7 +147,8 @@ def _stats_payload(agg, days, filtered=False):
         "unique_ips": len(agg.get("ips", {})),
         "codes": sorted(agg["codes"].items(), key=lambda x: -x[1]),
         "top_urls": sorted(agg["urls"].items(), key=lambda x: -x[1])[:12],
-        "top_ips": sorted(agg["ips"].items(), key=lambda x: -x[1])[:10],
+        "top_ips": top_ips,
+        "ip_info": ip_info,
         "methods": sorted(agg.get("methods", {}).items(),
                           key=lambda x: -x[1]),
         "top_refs": sorted(agg.get("refs", {}).items(),
@@ -148,7 +163,7 @@ def _stats_payload(agg, days, filtered=False):
     }
 
 
-STATS_FILTER_VERSION = 2   # смена схемы агрегата -> пересчёт лога
+STATS_FILTER_VERSION = 3   # смена схемы агрегата -> пересчёт лога
 STATS_FILTER_MAX_BYTES = 20_000_000   # потолок разового парса с фильтром
 
 

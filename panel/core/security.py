@@ -9,6 +9,7 @@ import os
 from .. import config
 from ..context import CTX, have
 from .. import utils
+from . import cdn
 
 GEO_CONF_PATH = "/etc/nginx/conf.d/hostpanel-geo.conf"
 RATELIMIT_CONF_PATH = "/etc/nginx/conf.d/hostpanel-ratelimit.conf"
@@ -338,6 +339,13 @@ def site_section(site, sec=None):
     """Собирает секцию фильтров конкретного сайта (с map-ключом)."""
     sec = sec or site.get("security") or {}
     blocks = []
+    # Cloudflare: подменяем remote_addr реальным IP из CF-Connecting-IP.
+    # Без этого nginx/fail2ban видят IP edge-серверов Cloudflare.
+    if site.get("cdn") == "cloudflare":
+        cf = ["    # Cloudflare: реальный IP клиента (CF-Connecting-IP)"]
+        cf += ["    set_real_ip_from %s;" % n for n in cdn.CF_NETWORKS]
+        cf.append("    real_ip_header CF-Connecting-IP;")
+        blocks.append("\n".join(cf))
     geo = geo_config_for_site(site)
     if geo:
         blocks.append(geo)

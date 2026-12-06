@@ -12,12 +12,17 @@ import AppModal from '../components/AppModal.vue';
 import PageLoader from '../components/PageLoader.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
+import IpBadge from '../components/IpBadge.vue';
 
 interface IpRow {
   ip: string;
   iface: string;
   prefix: number;
   detected: boolean;
+  ip_info?: {
+    country_code?: string; country_name?: string;
+    cloudflare?: boolean; private?: boolean;
+  };
   role: 'shared' | 'dedicated';
   owner: string;
   nat: boolean;
@@ -249,7 +254,7 @@ onMounted(() => { void load(); });
             <tbody>
               <tr v-for="r in visible" :key="r.ip">
                 <td>
-                  <b class="mono">{{ r.ip }}</b>
+                  <IpBadge :ip="r.ip" :info="r.ip_info" compact />
                   <span v-if="r.default" class="pill ok">по умолчанию</span>
                   <span v-if="r.nat" class="pill warn">NAT</span>
                   <span v-if="!r.detected && !r.nat" class="pill err">нет на сервере</span>

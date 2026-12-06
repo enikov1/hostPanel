@@ -11,6 +11,7 @@ import StatCard from '../../components/StatCard.vue';
 import UiIcon from '../../components/UiIcon.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
+import IpBadge from '../../components/IpBadge.vue';
 import { siteState } from './siteShared';
 
 const loading = ref(true);
@@ -300,7 +301,7 @@ onBeforeUnmount(() => {
           <template v-if="st.top_ips.length">
             <div v-for="(u, i) in st.top_ips" :key="i" class="row"
                  style="justify-content:space-between;font-size:12.5px;padding:3px 0">
-              <span class="mono">{{ u[0] }}</span>
+              <IpBadge :ip="u[0]" :info="st.ip_info?.[u[0]]" compact />
               <span class="pill gray">{{ u[1].toLocaleString('ru-RU') }}</span>
             </div>
           </template>
