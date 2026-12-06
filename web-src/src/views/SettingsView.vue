@@ -38,7 +38,7 @@ const ntSec = ref(false);
 /* типы событий уведомлений (отсутствующий ключ = включено) */
 const notifyEvents = reactive({
   site_down: true, site_recover: true, backup: true,
-  cert: true, password: true, security: true,
+  cert: true, password: true, security: true, av: true,
 });
 const NOTIFY_EVENT_LABELS: Record<string, string> = {
   site_down: 'Сайт недоступен',
@@ -47,6 +47,7 @@ const NOTIFY_EVENT_LABELS: Record<string, string> = {
   cert: 'Сертификаты (перевыпуск, истечение)',
   password: 'Смена паролей и реквизитов',
   security: 'Безопасность: входы в панель, блокировки fail2ban',
+  av: 'Антивирус: результаты проверок',
 };
 
 /* ---------- уведомления ---------- */
