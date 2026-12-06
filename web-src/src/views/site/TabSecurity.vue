@@ -13,6 +13,7 @@ import UiIcon from '../../components/UiIcon.vue';
 import UiSelect from '../../components/ui/UiSelect.vue';
 import UiCheckbox from '../../components/ui/UiCheckbox.vue';
 import { siteState } from './siteShared';
+import { isValidIp as isValidIpStrict } from '../../lib/net';
 
 const loading = ref(true);
 const secTab = ref('geo');
@@ -388,6 +389,86 @@ function setSecTab(t: string): void {
     statsLoaded = true;
     void loadStats();
   }
+  if (t === 'protect' && !f2bLoaded) {
+    f2bLoaded = true;
+    void loadF2b();
+  }
+}
+
+/* ---------- автобан (fail2ban): статус + быстрые действия ---------- */
+const f2b = ref<any | null>(null);
+const f2bCandidates = ref<any[]>([]);
+const f2bLoading = ref(false);
+const quickIp = ref('');
+const quickBanning = ref(false);
+let f2bLoaded = false;
+
+const f2bState = computed(() => {
+  const r = f2b.value;
+  if (!r) return { cls: 'gray', text: 'проверка…' };
+  if (!r.available && !r.demo) return { cls: 'warn', text: 'fail2ban не установлен' };
+  if (r.settings?.enabled && r.jail?.exists) return { cls: 'ok', text: 'включён' };
+  if (r.settings?.enabled) return { cls: 'warn', text: 'включён, jail не запущен' };
+  return { cls: 'gray', text: 'выключен' };
+});
+
+async function loadF2b(): Promise<void> {
+  const s = siteState.site;
+  if (!s) return;
+  f2bLoading.value = true;
+  try {
+    f2b.value = await api('/api/fail2ban');
+  } catch {
+    f2b.value = null;
+  }
+  try {
+    const cand = await api(
+      '/api/fail2ban/candidates?hours=24&site=' + s.id + '&limit=10');
+    f2bCandidates.value = cand.candidates || [];
+  } catch {
+    f2bCandidates.value = [];
+  }
+  f2bLoading.value = false;
+}
+
+async function quickBan(): Promise<void> {
+  const ip = quickIp.value.trim();
+  if (!isValidIpStrict(ip)) {
+    toast('Введите корректный IP-адрес', 'err');
+    return;
+  }
+  if (quickBanning.value) return;
+  quickBanning.value = true;
+  try {
+    const r = await api('/api/fail2ban/ban', {
+      method: 'POST',
+      body: { ip, seconds: 86400, reason: 'вручную из карточки сайта' },
+    });
+    toast(r.message);
+    quickIp.value = '';
+    await loadF2b();
+  } catch (e) {
+    toastErr(e);
+  } finally {
+    quickBanning.value = false;
+  }
+}
+
+function banSiteCandidate(c: any): void {
+  confirmDlg('Забанить IP?',
+    c.ip + ' — ' + c.count + ' подозрительных запросов. Бан на 24 часа ' +
+    'и сразу на всех сайтах (общий фильтр).',
+    async () => {
+      try {
+        const r = await api('/api/fail2ban/ban', {
+          method: 'POST',
+          body: { ip: c.ip, seconds: 86400,
+                  reason: 'сканер: ' + (c.reason || 'из логов') },
+        });
+        toast(r.message);
+        await loadF2b();
+      } catch (e) { toastErr(e); }
+    });
 }
 
 function fmtCount(n: number): string {
@@ -784,8 +865,50 @@ async function secSave(): Promise<void> {
         </div>
       </div>
 
+      <!-- 8. Автобан (fail2ban) -->
+      <div class="card" style="margin:0 0 12px">
+        <div class="card-h">
+          <span class="card-t">Автобан (fail2ban)</span>
+          <span class="pill" :class="f2bState.cls" style="margin-left:auto">
+            {{ f2bLoading ? 'загрузка…' : f2bState.text }}</span>
+        </div>
+        <div class="faint" style="font-size:12px;margin-bottom:10px">
+          Общий фильтр по логам всех сайтов: 403 WAF и разведка по мусорным
+          путям. Настройки, полный список блокировок и история — на странице
+          <router-link to="/fail2ban">«Автобан»</router-link>.
+        </div>
+        <div v-if="f2b && !f2b.available && !f2b.demo" class="notice warn">
+          fail2ban не установлен — установите его в разделе
+          <router-link to="/software">«Установка ПО»</router-link>.
+        </div>
+        <div v-else class="row" style="align-items:flex-end">
+          <div class="field" style="flex:1;margin:0">
+            <label>Забанить IP на 24 часа</label>
+            <input v-model="quickIp" class="mono" placeholder="1.2.3.4"
+                   @keyup.enter="quickBan()">
+          </div>
+          <button class="btn danger"
+                  :disabled="quickBanning || (f2b && !f2b.available)"
+                  @click="quickBan()">
+            <UiIcon name="shield" :size="14" />
+            {{ quickBanning ? 'Баню…' : 'Забанить' }}</button>
+        </div>
+        <div v-if="f2bCandidates.length" style="margin-top:10px">
+          <div class="faint" style="font-size:12px;margin-bottom:4px">
+            Кандидаты этого сайта за 24 часа:</div>
+          <div v-for="c in f2bCandidates" :key="c.ip" class="rule-row">
+            <span class="mono"><b>{{ c.ip }}</b></span>
+            <span class="faint">{{ c.count }} · {{ c.reason }}</span>
+            <span class="spacer"></span>
+            <button class="btn sm danger" :disabled="quickBanning || c.banned"
+                    @click="banSiteCandidate(c)">
+              {{ c.banned ? 'Забанен' : 'Забанить' }}</button>
+          </div>
+        </div>
+      </div>
+
     </div>
-      <!-- 8. Применить -->
+      <!-- 9. Применить -->
       <div class="row" style="margin-top:4px;align-items:center">
         <button class="btn primary" @click="secSave()">
           <UiIcon name="check" :size="14" /> Применить правила</button>

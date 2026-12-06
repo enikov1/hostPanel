@@ -159,6 +159,8 @@ onMounted(load);
       <span class="pill" :class="!loaded ? 'gray' : active ? 'ok' : 'warn'"><span class="dot"></span>{{ loadError ? 'неизвестно' : !loaded ? 'проверка…' : active ? 'активен' : 'неактивен' }}</span>
       <span class="muted">backend: {{ backend }}</span>
       <span class="spacer"></span>
+      <router-link to="/fail2ban" class="btn sm">
+        <UiIcon name="shield" :size="14" /> Автобан</router-link>
       <button class="btn sm" title="Обновить список" @click="load()">
         <UiIcon name="refresh" :size="14" /></button>
       <button class="btn primary" @click="openAdd()"><UiIcon name="plus" :size="15" /> Правило</button>

@@ -233,21 +233,15 @@ def site_report(site):
 
 
 def _watch_fail2ban():
-    """Security-уведомления: новые баны fail2ban (jail панели) —
-    сравниваем текущий список забаненных с прошлым в state."""
+    """Security-уведомления: новые баны fail2ban (панель и сайты) —
+    сравниваем текущий список с прошлым в state."""
     if not CTX.store.data["settings"].get("notify", {}).get(
             "security", {}).get("enabled"):
         return
     if not have("fail2ban-client"):
         return
-    code, out, _ = run(["fail2ban-client", "status", "hostpanel"],
-                       timeout=10, as_root=True)
-    if code != 0:
-        return
-    current = set()
-    for ln in (out or "").splitlines():
-        if "banned ip" in ln.lower() or "banned:" in ln.lower():
-            current.update(x for x in ln.split(":", 1)[-1].split() if x)
+    from . import f2b
+    current = set(f2b.all_banned_ips())
     with STATE_LOCK:
         prev = set(CTX.store.data.setdefault("security_watch", {})
                    .get("banned", []))

@@ -370,8 +370,14 @@ def firewall_status():
                           "action": action, "direction": direction,
                           "source": source, "from": frm,
                           "comment": comment})
+        banned = []
+        try:
+            from . import f2b
+            banned = f2b.all_banned_ips()
+        except Exception:  # noqa: BLE001 — fail2ban не обязан быть установлен
+            banned = []
         return {"active": active, "backend": "ufw", "rules": rules,
-                "banned": []}
+                "banned": banned}
     return {"active": False, "backend": "не найден (ufw не установлен)",
             "rules": [], "banned": []}
 

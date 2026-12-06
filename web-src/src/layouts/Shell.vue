@@ -145,7 +145,8 @@ function notifLink(n: any): string {
   if (/резерв|бэкап|backup|копия/.test(t)) return '/backups';
   if (/cron|расписан|планировщик/.test(t)) return '/cron';
   if (/php|ioncube|geoip|пакет|установ/.test(t)) return '/software';
-  if (/firewall|брандмауэр|fail2ban|блокиров|вход/.test(t)) return '/firewall';
+  if (/fail2ban|автобан|блокиров/.test(t)) return '/fail2ban';
+  if (/firewall|брандмауэр|вход/.test(t)) return '/firewall';
   if (/обновлен|панел|пароль|2fa|сесси/.test(t)) return '/settings';
   if (/сайт|домен|поддомен/.test(t)) return '/sites';
   return '/';

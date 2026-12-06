@@ -198,6 +198,24 @@ def default_snippets():
             "admin_ip": "", "upload_size": ""}
 
 
+def default_autoban():
+    """Глобальные настройки автобана fail2ban по логам всех сайтов."""
+    return {
+        "enabled": False,          # выключен: бан ufw действует на весь сервер
+        "maxretry": 20,            # событий до бана
+        "findtime": 600,           # окно подсчёта, секунды
+        "bantime": 3600,           # срок бана, секунды
+        "ignoreip": ["127.0.0.1/8", "::1"],
+        "trigger_paths": True,     # разведочные пути (.env, wp-config, ...)
+        "trigger_args": True,      # SQLi/XSS в параметрах
+        "trigger_ua": True,        # 403 при пустом/инструментальном UA
+        # Полные тексты конфигов. Пусто = сгенерировать из настроек выше.
+        # Непусто = используется ровно этот текст (ручной режим).
+        "filter_conf": "",
+        "jail_conf": "",
+    }
+
+
 def pbkdf2(password, salt):
     import hashlib
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
@@ -285,8 +303,10 @@ class Store:
                 "password_policy": {"min_len": 10, "upper": True,
                                     "digit": True, "special": False},
                 "panel_allow_ips": [],
+                "autoban": default_autoban(),
             },
             "sites": [],
+            "bans": {"manual": {}},
             "ips": [],
             "dns": {"zones": []},
             "ftp": {"accounts": []},
@@ -384,6 +404,16 @@ class Store:
             "password_policy", {"min_len": 10, "upper": True,
                                 "digit": True, "special": False})
         self.data["settings"].setdefault("panel_allow_ips", [])
+        auto = self.data["settings"].setdefault("autoban", default_autoban())
+        if not isinstance(auto, dict):
+            self.data["settings"]["autoban"] = default_autoban()
+        else:
+            for key, val in default_autoban().items():
+                auto.setdefault(key, val)
+        bans = self.data.setdefault("bans", {"manual": {}})
+        if not isinstance(bans, dict):
+            self.data["bans"] = {"manual": {}}
+        self.data["bans"].setdefault("manual", {})
         self.data["settings"].setdefault("ssl_autorenew_enabled", True)
         self.data["settings"].setdefault("ssl_renew_cron", "30 3,15 * * *")
         self.data["settings"].setdefault("expert_mode", False)

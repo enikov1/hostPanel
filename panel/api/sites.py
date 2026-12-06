@@ -13,6 +13,7 @@ from ..context import CTX, site_docroot_abs, run
 from ..core import templates, ssl as ssl_mod, nodejs, stats, security, \
     health, confeditor, packages, jobs, files as files_mod, \
     ftp as ftp_mod, sftp as sftp_mod, dns as dns_mod
+from ..core import f2b as f2b_mod
 from ..core import ips as ips_mod
 from ..core import cdn as cdn_mod
 from .router import get, post, ok, err, done, site_or_404
@@ -290,6 +291,8 @@ def _create_site_impl(body, report=None):
     okc, errc = templates.write_site_configs(site)
     if not okc:
         raise _SiteCreateError("конфиги не применены: %s" % errc, 500)
+    # fail2ban читает glob логов: новый файл подхватывается после reload
+    f2b_mod.reload_if_enabled()
     if body.get("ssl_kind") and body["ssl_kind"] != "none":
         step("ssl")
         okc, errc = ssl_mod.issue(site, body["ssl_kind"],
@@ -1106,6 +1109,7 @@ def _remove_site(site, delete_files):
     """Удаляет сайт; возвращает список того, что удалить не удалось."""
     errors = []
     templates.remove_site_configs(site)
+    f2b_mod.reload_if_enabled()
     nodejs.remove_unit(site)
     # связанные аккаунты доступа: сайта не будет — оставлять вход нельзя
     for acc in ftp_mod.accounts_for_site(site["id"]):

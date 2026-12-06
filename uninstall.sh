@@ -32,6 +32,8 @@ fi
 echo "==> Удаление fail2ban и logrotate"
 rm -f /etc/fail2ban/jail.d/hostpanel.local \
       /etc/fail2ban/filter.d/hostpanel.conf \
+      /etc/fail2ban/jail.d/hostpanel-sites.local \
+      /etc/fail2ban/filter.d/hostpanel-sites.conf \
       /etc/logrotate.d/hostpanel
 if command -v fail2ban-client >/dev/null 2>&1; then
     fail2ban-client reload >/dev/null 2>&1 || true

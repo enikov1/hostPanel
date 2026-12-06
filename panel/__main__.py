@@ -100,6 +100,14 @@ def main():
     store = Store(home, demo)
     set_context(demo, home, store)
 
+    # Автобан сайтов: если включён, перезаписываем конфиги fail2ban и
+    # перезагружаем его (могли появиться новые логи сайтов).
+    from .core import f2b as f2b_mod
+    try:
+        f2b_mod.ensure_applied()
+    except Exception as e:  # noqa: BLE001
+        utils.log("автобан: %s" % e)
+
     from .server import Handler
     from http.server import ThreadingHTTPServer
     from .api import router as _router
