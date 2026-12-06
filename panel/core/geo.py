@@ -172,6 +172,8 @@ def _reader():
             return None
         if _READER is not None and mtime == _READER_MTIME:
             return _READER
+        if mtime != _READER_MTIME:
+            _CACHE.clear()  # база обновилась — старые страны больше не верны
         try:
             _READER = _Reader(DB_PATH)
             _READER_MTIME = mtime
@@ -202,7 +204,9 @@ def country_code(ip):
         if key in _CACHE:
             return _CACHE[key]
     reader = _reader()
-    code = reader.country_code(key) if reader else ""
+    if reader is None:
+        return ""  # базы нет — не кешируем пустоту, чтобы заработало после установки
+    code = reader.country_code(key)
     with _LOCK:
         if len(_CACHE) >= _CACHE_MAX:
             _CACHE.clear()

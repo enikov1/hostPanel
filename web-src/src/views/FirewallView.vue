@@ -185,7 +185,8 @@ onMounted(load);
               <td><span class="pill" :class="actionCls(r.action)">{{ actionText(r.action) }}</span></td>
               <td class="muted">{{ dirText(r.direction) }}</td>
               <td class="mono">
-                <IpBadge v-if="r.source_info" :ip="r.source" :info="r.source_info" compact />
+                <IpBadge v-if="r.source_info && (r.source_info.country_code || r.source_info.cloudflare)"
+                         :ip="r.source" :info="r.source_info" compact />
                 <template v-else>{{ r.from }}</template>
               </td>
               <td class="muted">{{ r.comment || '' }}</td>

@@ -5,6 +5,7 @@
 (пометка «робот» рядом с IP). Проверка только по User-Agent: подделка UA
 позволяет обойти автобан, но WAF такие запросы всё равно блокирует.
 """
+import functools
 import re
 
 GOOD_BOT_UA = (
@@ -55,6 +56,7 @@ _BOT_NAMES = {
 }
 
 
+@functools.lru_cache(maxsize=512)
 def bot_name(ua):
     """Имя поискового робота по User-Agent или пустая строка."""
     m = GOOD_BOT_RE.search(ua or "")

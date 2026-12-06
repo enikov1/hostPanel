@@ -849,9 +849,9 @@ def candidates(hours=24, site_id=None, limit=50):
             if _is_ignored(ip, nets):
                 continue
             bot = bots.bot_name(ua)
-            info = geo.decorate(ip)
             row = agg.get(ip)
             if row is None:
+                info = geo.decorate(ip)
                 agg[ip] = {"ip": ip, "count": 1, "last": tstr,
                            "_ts": ts or 0, "site": site.get("domain", ""),
                            "sample": (url or "")[:160], "reason": reason,
