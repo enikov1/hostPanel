@@ -26,6 +26,9 @@ def _parse_access_lines(lines, filtr=None):
         if not m:
             continue
         ip, tstr, meth, url, code, size, ref, ua = m.groups()
+        if ua.startswith("HostPanel/"):
+            # health/audit самой панели — не трафик сайта
+            continue
         if filtr and not _match_filter(filtr, ip, code, url, tstr, ua):
             continue
         st["requests"] += 1
@@ -165,7 +168,7 @@ def _stats_payload(agg, days, filtered=False):
     }
 
 
-STATS_FILTER_VERSION = 3   # смена схемы агрегата -> пересчёт лога
+STATS_FILTER_VERSION = 4   # смена схемы агрегата -> пересчёт лога
 STATS_FILTER_MAX_BYTES = 20_000_000   # потолок разового парса с фильтром
 
 

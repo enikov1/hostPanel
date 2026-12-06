@@ -52,6 +52,13 @@ export function cronHuman(expr: string): string {
   if (one(m) >= 0 && ev(h) && ev(dom) && ev(dow)) return 'ежечасно на ' + one(m) + '-й минуте';
   if (ev(m) && step(h)) return 'каждые ' + step(h) + ' ч';
   if (one(m) >= 0 && step(h)) return 'каждые ' + step(h) + ' ч на ' + one(m) + '-й минуте';
+  if (one(m) >= 0 && ev(dom) && ev(mon) && ev(dow) && h.includes(',')) {
+    const hours = h.split(',').map(one);
+    if (hours.length && hours.every((x) => x >= 0)) {
+      return 'каждый день в ' + hours.map(
+        (x) => pad(x) + ':' + pad(one(m))).join(', ');
+    }
+  }
   if (one(m) >= 0 && one(h) >= 0) {
     const tm = pad(one(h)) + ':' + pad(one(m));
     if (ev(dom) && ev(mon) && ev(dow)) return 'каждый день в ' + tm;

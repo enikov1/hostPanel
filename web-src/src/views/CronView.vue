@@ -159,8 +159,8 @@ const sslAuto = ref(false);
 const sslAutoCron = ref('');
 const systemJobs = ref<string[]>([]);
 
-const autoHuman = computed(() => cronHuman(autoCron.value) || 'cron');
-const sslHuman = computed(() => cronHuman(sslAutoCron.value) || 'cron');
+const autoHuman = computed(() => cronHuman(autoCron.value) || 'по расписанию');
+const sslHuman = computed(() => cronHuman(sslAutoCron.value) || 'по расписанию');
 
 /* ---- следующий запуск (клиентский расчёт cron) ---- */
 const nowTick = ref(0); // тик раз в минуту — пересчитать «следующий запуск»
@@ -661,13 +661,13 @@ const tmplOpen = ref(false);
         <span class="spacer"></span>
         <UiCheckbox v-model="auto" title="Копия всех сайтов и баз по расписанию"
                     @update:model-value="cronSave()">Автобэкап по расписанию</UiCheckbox>
-        <input v-model="autoCron" type="text" style="width:110px" class="mono"
+        <input v-model="autoCron" type="text" style="width:130px" class="mono"
                title="Расписание автобэкапа" @change="cronSave()">
         <span class="faint" style="font-size:11.5px">{{ autoHuman }}</span>
         <UiCheckbox v-model="sslAuto"
                     title="Сертификаты Let's Encrypt продлеваются автоматически (certbot renew); панель предупредит, если сертификат истекает раньше чем через 14 дней"
                     @update:model-value="cronSave()">Автопродление SSL</UiCheckbox>
-        <input v-model="sslAutoCron" type="text" style="width:110px" class="mono"
+        <input v-model="sslAutoCron" type="text" style="width:130px" class="mono"
                title="Расписание проверки сертификатов" @change="cronSave()">
         <span class="faint" style="font-size:11.5px">{{ sslHuman }}</span>
       </div>
