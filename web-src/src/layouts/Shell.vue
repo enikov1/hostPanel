@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /* Оболочка панели: сайдбар с группами, топбар с глобальным поиском,
    колокольчиком уведомлений, темой и выходом. */
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NAV, navVisible, navPath, routeLoading } from '../router';
 import { me } from '../stores';
@@ -80,21 +80,47 @@ const unread = ref(0);
 const bellTotal = ref(0);
 const bellOpen = ref(false);
 const bellList = ref<any[]>([]);
-const lastRead = ref(0);
-/* снимок «прочитано до» на момент открытия: строки сохраняют метку
-   «новое», хотя сам счётчик уже обнулён */
-const openedRead = ref(0);
+const bellListEl = ref<HTMLElement | null>(null);
+/* набор прочитанных уведомлений (ключ ts+text) + старый порог по времени
+   для совместимости с прежней версией */
+const readKeys = reactive(new Set<string>());
+const legacyRead = ref(0);
+let bellScrollRaf = 0;
 
 function notifTs(n: any): number {
   return new Date(String(n && n.ts || '').replace(' ', 'T')).getTime() || 0;
 }
 
-function loadLastRead(): number {
-  let v = 0;
-  try { v = +(localStorage.getItem('hp_last_read') || 0); } catch (e) { v = 0; }
-  // часы сервера/браузера могут разойтись — «будущее» время не считаем
-  if (v > Date.now() + 5 * 60 * 1000) v = 0;
-  return v;
+function notifKey(n: any): string {
+  return String((n && n.ts) || '') + '|' + String((n && n.text) || '');
+}
+
+function loadReadState(): void {
+  legacyRead.value = 0;
+  readKeys.clear();
+  try {
+    const v = +(localStorage.getItem('hp_last_read') || 0);
+    // часы сервера/браузера могут расходиться — «будущее» не считаем
+    if (v && v <= Date.now() + 5 * 60 * 1000) legacyRead.value = v;
+    const raw = localStorage.getItem('hp_read_keys');
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        for (const k of arr.slice(-2000)) readKeys.add(String(k));
+      }
+    }
+  } catch (e) { /* localStorage может быть недоступен */ }
+}
+
+function saveReadState(): void {
+  try {
+    localStorage.setItem('hp_read_keys',
+      JSON.stringify([...readKeys].slice(-2000)));
+  } catch (e) { /* noop */ }
+}
+
+function isRead(n: any): boolean {
+  return notifTs(n) <= legacyRead.value || readKeys.has(notifKey(n));
 }
 
 async function refreshBell(): Promise<void> {
@@ -103,15 +129,65 @@ async function refreshBell(): Promise<void> {
     const list = d.notifications || [];
     bellList.value = list;
     bellTotal.value = Number(d.total != null ? d.total : list.length);
-    lastRead.value = loadLastRead();
-    unread.value = list.filter((n: any) => notifTs(n) > lastRead.value).length;
+    loadReadState();
+    recalcUnread();
+    if (bellOpen.value) {
+      await nextTick();
+      markVisibleRead();
+      // высота списка окончательно устанавливается после раскладки
+      requestAnimationFrame(() => markVisibleRead());
+    }
   } catch (e) { /* сессия могла истечь */ }
 }
 
-function markBellRead(): void {
-  lastRead.value = Date.now();
-  try { localStorage.setItem('hp_last_read', String(lastRead.value)); } catch (e) { /* noop */ }
-  unread.value = 0;
+function recalcUnread(): void {
+  unread.value = bellList.value.filter((n: any) => !isRead(n)).length;
+}
+
+/** Отметить прочитанным один элемент. */
+function markNoticeRead(n: any): void {
+  if (isRead(n)) return;
+  readKeys.add(notifKey(n));
+  saveReadState();
+  recalcUnread();
+}
+
+/** Отметить прочитанными уведомления, которые уже были в зоне видимости.
+    Список идёт от новых к старым, поэтому отмечаем весь префикс до
+    последнего видимого элемента: прокрученные строки тоже прочитаны. */
+function markVisibleRead(): void {
+  const box = bellListEl.value;
+  if (!box || !bellList.value.length) return;
+  const br = box.getBoundingClientRect();
+  const items = Array.from(box.querySelectorAll<HTMLElement>('.bell-item'));
+  let lastIdx = -1;
+  for (const el of items) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom <= br.top || r.top >= br.bottom) continue;
+    const idx = Number(el.dataset.idx);
+    if (Number.isInteger(idx)) lastIdx = Math.max(lastIdx, idx);
+  }
+  if (lastIdx < 0) return;
+  let changed = false;
+  const upto = Math.min(lastIdx, bellList.value.length - 1);
+  for (let i = 0; i <= upto; i++) {
+    const n = bellList.value[i];
+    if (isRead(n)) continue;
+    readKeys.add(notifKey(n));
+    changed = true;
+  }
+  if (changed) {
+    saveReadState();
+    recalcUnread();
+  }
+}
+
+function onBellScroll(): void {
+  if (bellScrollRaf) return;
+  bellScrollRaf = requestAnimationFrame(() => {
+    bellScrollRaf = 0;
+    markVisibleRead();
+  });
 }
 
 const bellBtn = ref<HTMLElement | null>(null);
@@ -120,9 +196,8 @@ const bellStyle = ref<Record<string, string>>({});
 async function openBell(): Promise<void> {
   if (bellOpen.value) { bellOpen.value = false; return; }
   await refreshBell();
-  openedRead.value = lastRead.value;
   bellOpen.value = true;
-  markBellRead();
+  await nextTick();
   // позиционируем панель от кнопки (fixed без координат уезжал за экран)
   const el = bellBtn.value;
   if (el) {
@@ -133,6 +208,9 @@ async function openBell(): Promise<void> {
       right: (window.innerWidth - r.right) + 'px',
     };
   }
+  markVisibleRead();
+  // после финальной раскладки (max-height/scroll) проверяем ещё раз
+  requestAnimationFrame(() => markVisibleRead());
 }
 
 /** Куда ведёт уведомление — по ключевым словам текста. */
@@ -154,13 +232,13 @@ function notifLink(n: any): string {
 
 function notifOpen(n: any): void {
   const to = notifLink(n);
-  markBellRead();
+  markNoticeRead(n);
   bellOpen.value = false;
   router.push(to);
 }
 
 function isNewNotice(n: any): boolean {
-  return notifTs(n) > openedRead.value;
+  return !isRead(n);
 }
 
 const newInView = computed(() =>
@@ -172,8 +250,12 @@ async function bellClear(): Promise<void> {
   bellList.value = [];
   bellTotal.value = 0;
   unread.value = 0;
-  openedRead.value = 0;
-  try { localStorage.removeItem('hp_last_read'); } catch (e) { /* noop */ }
+  readKeys.clear();
+  legacyRead.value = 0;
+  try {
+    localStorage.removeItem('hp_last_read');
+    localStorage.removeItem('hp_read_keys');
+  } catch (e) { /* noop */ }
   refreshBell();
 }
 
@@ -235,6 +317,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', clickOutside);
   window.removeEventListener('hp-notifications-cleared', onNoticesCleared);
   if (bellTimer.value) clearInterval(bellTimer.value);
+  if (bellScrollRaf) { cancelAnimationFrame(bellScrollRaf); bellScrollRaf = 0; }
   if (gsTimer) { clearTimeout(gsTimer); gsTimer = null; }
   if (busyTimer) { clearTimeout(busyTimer); busyTimer = null; }
   if (navTimer) { clearTimeout(navTimer); navTimer = null; }
@@ -324,9 +407,10 @@ onBeforeUnmount(() => {
                       @click="bellClear">
                 <UiIcon name="trash" :size="13" /> Очистить</button>
             </div>
-            <div v-if="bellList.length" class="bell-list">
+            <div v-if="bellList.length" ref="bellListEl" class="bell-list"
+                 @scroll.passive="onBellScroll">
               <button v-for="(n, i) in bellList" :key="(n.ts || '') + i"
-                      type="button" class="bell-item"
+                      type="button" class="bell-item" :data-idx="i"
                       :class="[n.level || 'info', { unread: isNewNotice(n) }]"
                       :title="'Открыть: ' + notifLink(n)"
                       @click="notifOpen(n)">
