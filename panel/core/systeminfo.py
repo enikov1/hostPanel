@@ -225,9 +225,13 @@ def os_info(detect_virt=True):
 
 
 def top_processes(limit=10):
-    """Самые нагруженные процессы: CPU, память и командная строка."""
+    """Самые нагруженные процессы: CPU, память и командная строка.
+
+    limit=0 — вернуть все процессы (для окна «Информация о системе»,
+    где счётчик и таблица должны совпадать).
+    """
     if CTX.demo:
-        return [
+        rows = [
             {"pid": 1421, "name": "php-fpm8.2", "cpu": 12.4, "mem": 3.1,
              "rss": 512 * 1024 ** 2, "args": "php-fpm: pool example.ru"},
             {"pid": 855, "name": "mariadbd", "cpu": 6.8, "mem": 11.2,
@@ -238,25 +242,29 @@ def top_processes(limit=10):
              "rss": 64 * 1024 ** 2, "args": "nginx: worker process"},
             {"pid": 1902, "name": "postfix", "cpu": 1.2, "mem": 0.2,
              "rss": 32 * 1024 ** 2, "args": "/usr/lib/postfix/sbin/master"},
-        ][:limit]
-    code, out, _ = run(
-        ["ps", "-eo", "pid,comm,pcpu,pmem,rss,args",
-         "--sort=-pcpu", "--no-headers"], timeout=10)
-    rows = []
-    if code == 0:
-        for line in (out or "").splitlines():
-            parts = line.split(None, 5)
-            if len(parts) < 5:
-                continue
-            try:
-                rows.append({
-                    "pid": int(parts[0]), "name": parts[1],
-                    "cpu": float(parts[2]), "mem": float(parts[3]),
-                    "rss": int(parts[4]) * 1024,
-                    "args": (parts[5] if len(parts) > 5 else parts[1])[:160],
-                })
-            except ValueError:
-                continue
+        ]
+    else:
+        code, out, _ = run(
+            ["ps", "-eo", "pid,comm,pcpu,pmem,rss,args",
+             "--sort=-pcpu", "--no-headers"], timeout=10)
+        rows = []
+        if code == 0:
+            for line in (out or "").splitlines():
+                parts = line.split(None, 5)
+                if len(parts) < 5:
+                    continue
+                try:
+                    rows.append({
+                        "pid": int(parts[0]), "name": parts[1],
+                        "cpu": float(parts[2]), "mem": float(parts[3]),
+                        "rss": int(parts[4]) * 1024,
+                        "args": (parts[5] if len(parts) > 5
+                                 else parts[1])[:160],
+                    })
+                except ValueError:
+                    continue
+    if not limit or limit <= 0:
+        return rows
     return rows[:limit]
 
 
@@ -293,6 +301,7 @@ def details():
     disk = disks_info()
     total = sum(x["total"] for x in disk) or 0
     used = sum(x["used"] for x in disk) or 0
+    procs = top_processes(0)
     return {
         "os": os_info(),
         "cpu": cpu_info(),
@@ -304,8 +313,10 @@ def details():
         "disk_percent": round(used * 100.0 / total, 1) if total else 0,
         "load": load_avg(),
         "uptime_sec": int(uptime_sec()),
-        "processes": process_count(),
-        "top": top_processes(),
+        # счётчик и таблица — один и тот же снимок ps, чтобы числа
+        # «всего процессов» и строк в таблице не расходились
+        "processes": len(procs) if procs else process_count(),
+        "top": procs,
         "interfaces": interfaces(),
         "server_time": utils.now_str(),
         "ts": time.time(),

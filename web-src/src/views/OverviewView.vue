@@ -436,12 +436,14 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
           </div>
 
           <div class="sys-sect">
-            <div class="sys-sect-t">Процессы</div>
+            <div class="sys-sect-t">Процессы
+              <span class="faint sys-sect-hint">по нагрузке CPU</span></div>
             <div class="muted" style="font-size:12.5px;margin-bottom:8px">
-              Всего процессов: <b>{{ sysData.processes }}</b> · аптайм:
+              Всего процессов: <b>{{ sysData.processes }}</b> · в таблице все,
+              отсортированы по CPU · аптайм:
               <b>{{ humanUptime(sysData.uptime_sec) }}</b>
             </div>
-            <div class="twrap">
+            <div class="twrap proc-scroll">
               <table>
                 <thead><tr><th>PID</th><th>Процесс</th><th>CPU</th>
                   <th>Память</th><th>RSS</th><th>Команда</th></tr></thead>
@@ -498,6 +500,11 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); });
 .sys-modal { display: flex; flex-direction: column; gap: 18px; }
 .sys-sect-t { font-size: 13px; font-weight: 700; color: var(--text);
   margin-bottom: 7px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+.sys-sect-hint { font-size: 11px; font-weight: 500; text-transform: none;
+  letter-spacing: 0; margin-left: 6px; }
+.proc-scroll { max-height: 420px; overflow: auto; }
+.proc-scroll thead th { position: sticky; top: 0; background: var(--panel);
+  z-index: 1; }
 .sys-mhz { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .sys-mhz .chip { font-size: 11px; }
 @media (max-width: 700px) {
