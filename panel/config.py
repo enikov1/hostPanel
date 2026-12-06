@@ -6,7 +6,7 @@
 """
 import os
 
-VERSION = "2.47.3"
+VERSION = "2.48.0"
 PANEL_NAME = "HostPanel"
 
 # --- пути -------------------------------------------------------------
@@ -130,11 +130,22 @@ COUNTRIES = {
 }
 
 # --- WAF и боты (регулярные выражения nginx) ---------------------------
-BAD_BOTS_RE = (r"~*(?:bot|crawler|spider|scraper|curl|wget|python-requests"
+# хорошие роботы — не блокируются общим фильтром «bot» и категориями
+SEARCH_ENGINE_RE = (r"Googlebot|bingbot|DuckDuckBot|YandexBot|Baiduspider|"
+                    r"YandexImages|YandexMetrika|Applebot|Feedfetcher")
+# негативный lookahead: Googlebot/YandexBot/Bingbot проходят, остальные
+# *bot/crawler/spider и инструменты — блокируются
+BAD_BOTS_RE = (r"~*^(?!(?i:.*(?:" + SEARCH_ENGINE_RE + r"))).*"
+               r"(?:bot|crawler|spider|scraper|curl|wget|python-requests"
                r"|scrapy|zgrab|masscan|nikto|sqlmap|havij|dirbuster)")
-WAF_ARGS_RE = (r"(?:union[\s+]select|select[\s+].+[\s+]from|insert[\s+]into"
-               r"|drop[\s+]table|benchmark\(|sleep\(|<script|javascript:"
-               r"|onerror=|onload=|document\.cookie|\.\./\.\.)")
+# \s в nginx-args не ловит URL-encoded пробел (%20) — добавляем варианты
+_WAF_SEP = r"(?:\s|%20|%09|\+)"
+WAF_ARGS_RE = (r"(?:union" + _WAF_SEP + r"select"
+               r"|select" + _WAF_SEP + r".+" + _WAF_SEP + r"from"
+               r"|insert" + _WAF_SEP + r"into"
+               r"|drop" + _WAF_SEP + r"table|benchmark\(|sleep\("
+               r"|(?:<|%3c)[a-z]|javascript:|onerror(?:=|%3d)"
+               r"|onload=|document\.cookie|\.\./\.\.|%2e%2e%2f)")
 WAF_PATHS_RE = (r"(?:^|/)(?:\.git|\.svn|\.hg|\.env|\.htaccess|\.htpasswd"
                 r"|wp-config\.php|phpinfo\.php|composer\.json|\.aws)"
                 r"(?:/|$)")
@@ -170,8 +181,7 @@ BOT_CATEGORIES = {
                  "накрутчики поведенческих факторов."),
 }
 # хорошие роботы — они не должны блокироваться категориями «подряд»
-SEARCH_ENGINE_RE = (r"Googlebot|bingbot|DuckDuckBot|YandexBot|Baiduspider|"
-                    r"YandexImages|YandexMetrika|Applebot|Feedfetcher")
+# (SEARCH_ENGINE_RE объявлен выше и используется в BAD_BOTS_RE)
 
 # --- файловый менеджер: разрешённые корни в рабочем режиме --------------
 def fm_roots(panel_home):

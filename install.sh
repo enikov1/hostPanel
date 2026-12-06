@@ -90,7 +90,7 @@ APT_PKGS=(nginx libnginx-mod-http-geoip2 apache2
   certbot python3-certbot-nginx python3-certbot-apache
   postfix dovecot-core dovecot-imapd dovecot-pop3d mailutils
   nodejs npm redis-server memcached fail2ban git unzip zip ufw cron openssl qrencode
-  curl ca-certificates python3)
+  curl ca-certificates python3 python3-venv)
 if apt-get install -y "${APT_PKGS[@]}"; then
     echo "   стек служб установлен"
 else
@@ -200,14 +200,32 @@ fi
 if command -v nginx >/dev/null 2>&1; then
     echo "==> TLS-фронт панели: https://<IP>:$PANEL_TLS_PORT (443 — заглушка 404)"
     mkdir -p "$PANEL_HOME/certs/panel"
-    if [ ! -s "$PANEL_HOME/certs/panel/panel.crt" ]; then
-        IPADDR=$(hostname -I 2>/dev/null | awk '{print $1}')
+    IPADDR=$(hostname -I 2>/dev/null | awk '{print $1}')
+    if [ ! -s "$PANEL_HOME/certs/panel/panel.crt" ] || \
+            [ ! -s "$PANEL_HOME/certs/panel/panel.key" ]; then
         openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
             -keyout "$PANEL_HOME/certs/panel/panel.key" \
             -out "$PANEL_HOME/certs/panel/panel.crt" \
             -subj "/CN=${IPADDR:-hostpanel}" \
             -addext "subjectAltName=IP:${IPADDR:-127.0.0.1}" 2>/dev/null || true
         chmod 600 "$PANEL_HOME/certs/panel/panel.key"
+    fi
+    # ACME HTTP-01: панель сможет выпустить Let's Encrypt-сертификат
+    # прямо на свой IP (кнопка в Настройках → Безопасность).
+    if [ -n "$IPADDR" ]; then
+        mkdir -p /var/www/hostpanel-acme/.well-known/acme-challenge
+        cat > /etc/nginx/conf.d/hostpanel-acme.conf <<EOF
+# HostPanel: ACME HTTP-01 для IP-сертификата панели.
+server {
+    listen 80;
+    server_name $IPADDR;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/hostpanel-acme;
+        default_type text/plain;
+    }
+    location / { return 404; }
+}
+EOF
     fi
     cat > /etc/nginx/sites-available/hostpanel-admin.conf <<EOF
 # HostPanel: TLS-фронт панели (панель слушает 127.0.0.1:$PANEL_PORT).
@@ -390,6 +408,8 @@ if systemctl is-active --quiet hostpanel; then
     echo "  3) панель открывать по SSH-туннелю (порт $PANEL_PORT закрыт"
     echo "     снаружи брандмауэром):"
     echo "     ssh -L $PANEL_PORT:127.0.0.1:$PANEL_PORT user@server"
+    echo "  4) убрать предупреждение браузера: Настройки → Безопасность →"
+    echo "     «HTTPS панели» — выпустить Let's Encrypt-сертификат на IP"
 else
     echo "ОШИБКА: служба не запустилась, см. journalctl -u hostpanel -n 50" >&2
     exit 1

@@ -437,6 +437,74 @@ function serverRebootDlg(): void {
     });
 }
 
+/* ---------- HTTPS панели (Let's Encrypt на IP) ---------- */
+const pc = ref<any>(null);
+const pcBusy = ref(false);
+const pagePort = location.port || '';
+let pcTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function pcLoad(silent = false): Promise<void> {
+  if (!silent) pcBusy.value = true;
+  try {
+    pc.value = await api('/api/panel/cert');
+  } catch (e) {
+    if (!silent) toastErr(e);
+  } finally {
+    if (!silent) pcBusy.value = false;
+  }
+}
+
+function pcPoll(): void {
+  if (pcTimer) clearTimeout(pcTimer);
+  pcTimer = setTimeout(async () => {
+    const wasError = pc.value?.task?.error || '';
+    await pcLoad(true);
+    if (pc.value?.task?.running) {
+      pcPoll();
+      return;
+    }
+    pcBusy.value = false;
+    const err = pc.value?.task?.error || '';
+    if (err && err !== wasError) toast(err, 'err');
+    else if (!err) toast('Операция с сертификатом завершена');
+  }, 2000);
+}
+
+async function pcStart(path: string, message: string): Promise<void> {
+  if (pcBusy.value) return;
+  pcBusy.value = true;
+  try {
+    const r = await api(path, { method: 'POST', body: {} });
+    toast(r.message || message);
+    await pcLoad(true);
+    pcPoll();
+  } catch (e) {
+    pcBusy.value = false;
+    toastErr(e);
+  }
+}
+
+function pcEnable(): void {
+  confirmDlg('Выпустить сертификат Let\'s Encrypt для IP?',
+    'Панель установит отдельный certbot 5.4, создаст ACME-проверку на порту 80 ' +
+    'и выпустит сертификат на ' + (pc.value?.ip || 'IP сервера') + '. ' +
+    'Сертификат для IP действует около 6 дней и продлевается автоматически ' +
+    'каждые 6 часов. После выпуска перезагрузите страницу.',
+    () => { void pcStart('/api/panel/cert/enable', 'Выпуск запущен'); }, false);
+}
+
+function pcRenew(): void {
+  void pcStart('/api/panel/cert/renew', 'Проверка продления запущена');
+}
+
+function pcReset(): void {
+  confirmDlg('Вернуть самоподписанный сертификат?',
+    'Let\'s Encrypt-сертификат перестанет использоваться, браузер снова ' +
+    'будет показывать предупреждение. Автопродление панельного сертификата ' +
+    'будет отключено.',
+    () => { void pcStart('/api/panel/cert/reset', 'Возврат запущен'); });
+}
+
 onMounted(() => {
   const q = route.query.tab;
   if (typeof q === 'string' &&
@@ -445,7 +513,9 @@ onMounted(() => {
   }
   load();
   updCheck(true);
+  void pcLoad(true);
 });
+onBeforeUnmount(() => { if (pcTimer) clearTimeout(pcTimer); });
 </script>
 
 <template>
@@ -614,6 +684,82 @@ onMounted(() => {
                 <button class="btn primary" style="margin-top:10px"
                         :disabled="!settingsLoaded" @click="settingsSave()">
                   <UiIcon name="check" :size="15" /> Сохранить политику</button>
+              </div>
+              <div class="card">
+                <div class="card-h">
+                  <span class="card-t">HTTPS панели</span>
+                  <span v-if="pc" class="pill"
+                        :class="pc.cert.kind === 'letsencrypt-ip' ? 'ok' : (pc.cert.kind === 'selfsigned' ? 'warn' : 'err')"
+                        style="margin-left:auto">
+                    {{ pc.cert.kind === 'letsencrypt-ip' ? "Let's Encrypt" :
+                       (pc.cert.kind === 'selfsigned' ? 'самоподписанный' : 'нет сертификата') }}
+                  </span>
+                </div>
+                <div v-if="!pc" class="faint" style="font-size:12.5px">Проверяю сертификат…</div>
+                <template v-else>
+                  <div class="kv">
+                    <b>Адрес</b>
+                    <span class="mono">https://{{ pc.ip || 'IP' }}:{{ pagePort || '7222' }}/</span>
+                    <b>Сертификат</b>
+                    <span class="trunc mono" :title="pc.cert.subject || pc.cert.issuer">
+                      {{ pc.cert.subject || '—' }}</span>
+                    <b>Действует до</b>
+                    <span>
+                      {{ pc.cert.expires || '—' }}
+                      <span v-if="pc.cert.days_left !== null && pc.cert.days_left !== undefined"
+                            class="faint">({{ pc.cert.days_left }} дн.)</span>
+                    </span>
+                    <b>Certbot</b>
+                    <span>
+                      <span v-if="pc.certbot.ok" class="pill ok">v{{ pc.certbot.version }}</span>
+                      <span v-else class="pill warn">будет установлен 5.4+</span>
+                      <span class="faint" style="margin-left:6px">системный:
+                        {{ pc.certbot.system_version || 'нет' }}</span>
+                    </span>
+                    <b>Автопродление</b>
+                    <span>{{ pc.renew_enabled ? 'каждые 6 часов' : 'выключено' }}</span>
+                  </div>
+
+                  <div v-if="pc.cert.days_left !== null && pc.cert.days_left !== undefined && pc.cert.days_left <= 2"
+                       class="notice err" style="margin-top:8px">
+                    Сертификат истекает через {{ pc.cert.days_left }} дн.
+                    Нажмите «Проверить продление»; если ошибка повторяется —
+                    проверьте, что порт 80 открыт снаружи.
+                  </div>
+                  <div v-if="pc.last_error" class="notice warn" style="margin-top:8px">
+                    Последняя ошибка: {{ pc.last_error }}
+                  </div>
+                  <div v-if="pc.task && pc.task.running" class="notice info" style="margin-top:8px">
+                    Выполняется: {{ pc.task.kind }}
+                    <span class="dot pulse" style="margin-left:6px"></span>
+                  </div>
+                  <div v-if="pc.task && pc.task.log && pc.task.log.length"
+                       class="logbox" style="max-height:180px;margin-top:8px">
+                    {{ pc.task.log.join('\n') }}</div>
+
+                  <div class="row" style="margin-top:10px;align-items:center;gap:8px">
+                    <button class="btn primary"
+                            :disabled="pcBusy || (pc.task && pc.task.running)"
+                            @click="pcEnable()">
+                      <UiIcon name="lock" :size="14" />
+                      {{ pc.cert.kind === 'letsencrypt-ip'
+                        ? 'Перевыпустить сертификат для IP'
+                        : "Выпустить Let's Encrypt для IP" }}</button>
+                    <button class="btn"
+                            :disabled="pcBusy || (pc.task && pc.task.running) || !pc.renew_enabled"
+                            @click="pcRenew()">
+                      <UiIcon name="refresh" :size="14" /> Проверить продление</button>
+                    <button v-if="pc.cert.kind === 'letsencrypt-ip'" class="btn danger"
+                            :disabled="pcBusy || (pc.task && pc.task.running)"
+                            @click="pcReset()">Вернуть самоподписанный</button>
+                  </div>
+                  <div class="faint" style="font-size:11.5px;margin-top:6px;line-height:1.55">
+                    Сертификат Let's Encrypt для IP действует около 6 дней и
+                    продлевается автоматически каждые 6 часов. Для выпуска нужен
+                    открытый порт 80; по доменному имени этот сертификат не действует.
+                    После выпуска перезагрузите страницу — браузер возьмёт новый сертификат.
+                  </div>
+                </template>
               </div>
               <div class="card">
                 <div class="card-h"><span class="card-t">Безопасность входа</span></div>

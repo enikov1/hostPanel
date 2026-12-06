@@ -296,6 +296,9 @@ def render_jail(s):
         "[hostpanel-sites]\n"
         "enabled = %s\n"
         "filter = hostpanel-sites\n"
+        # Ubuntu/Debian fail2ban по умолчанию выбирает systemd-journal и
+        # игнорирует logpath. Явный polling заставляет читать access-логи.
+        "backend = polling\n"
         "logpath = %s\n"
         "maxretry = %d\n"
         "findtime = %d\n"
@@ -360,7 +363,14 @@ def ensure_applied():
     try:
         code, _out, _err = _f2b(["status", JAIL])
         files_ok = os.path.exists(FILTER_PATH) and os.path.exists(JAIL_PATH)
-        if code == 0 and files_ok:
+        backend_ok = False
+        if files_ok:
+            try:
+                backend_ok = "backend = polling" in (
+                    utils.read_text_file(JAIL_PATH) or "")
+            except OSError:
+                backend_ok = False
+        if code == 0 and files_ok and (backend_ok or s.get("jail_conf")):
             return
         okc, message = apply(s)
         if not okc:
@@ -401,7 +411,8 @@ def _jail_status(name):
     if code != 0:
         return None
     info = {"name": name, "exists": True, "currently_banned": 0,
-            "total_banned": 0, "files": [], "banned": []}
+            "total_banned": 0, "files": [], "banned": [],
+            "backend": ""}
     listed = []
     for ln in (out or "").splitlines():
         low = ln.lower()
@@ -415,6 +426,10 @@ def _jail_status(name):
         elif "file list:" in low:
             info["files"] = [x.strip(",") for x in
                              ln.split(":", 1)[1].split() if x.strip(",")]
+            info["backend"] = "file"
+        elif "journal matches:" in low:
+            # backend=systemd: logpath не читается, файлов сайтов нет
+            info["backend"] = "journal"
     times = _banned_with_time(name)
     if not times:
         times = [{"ip": ip, "remaining": None, "until": ""}
@@ -535,7 +550,8 @@ def status():
             jails.append({"name": name, "exists": True,
                           "currently_banned": info["currently_banned"],
                           "total_banned": info["total_banned"],
-                          "files": info.get("files") or []})
+                          "files": info.get("files") or [],
+                          "backend": info.get("backend", "")})
             banned.extend(info["banned"])
     man = _manual()
     for row in banned:
@@ -550,7 +566,9 @@ def status():
     return {"available": available, "demo": False, "settings": s,
             "jail": {"name": JAIL,
                      "exists": any(j["name"] == JAIL for j in jails),
-                     "enabled": bool(s.get("enabled"))},
+                     "enabled": bool(s.get("enabled")),
+                     "backend": next((j.get("backend", "") for j in jails
+                                      if j["name"] == JAIL), "")},
             "jails": jails, "banned": banned, "files": files,
             "events": events(50) if available else [],
             "configs": _configs(s),

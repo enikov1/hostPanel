@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Чистые вспомогательные функции: не зависят от состояния выполнения."""
 import datetime as dt
+import ipaddress
 import os
 import re
 import secrets
@@ -35,6 +36,15 @@ def valid_ip(ip):
     if not IP_RE.match(ip or ""):
         return False
     return all(0 <= int(p) <= 255 for p in ip.split("."))
+
+
+def valid_ip_net(value):
+    """IPv4/IPv6-адрес или подсеть (CIDR) — для nginx allow/deny."""
+    try:
+        ipaddress.ip_network(str(value or "").strip(), strict=False)
+        return True
+    except ValueError:
+        return False
 
 
 def valid_country(code):

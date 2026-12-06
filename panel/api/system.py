@@ -94,9 +94,38 @@ def ioncube_remove(handler, body):
 
 @get("/api/software")
 def software_catalog(handler, qs):
-    """Каталог ПО со статусами (в духе ISPmanager)."""
-    return ok(catalog=software.catalog(),
-              running=packages.task_status()["running"])
+    """Каталог ПО: статусы, версии и доступные обновления."""
+    catalog, summary = software.catalog_bundle()
+    apt_updated = CTX.store.data.get("packages", {}).get("apt_updated", "")
+    return ok(catalog=catalog,
+              running=packages.task_status()["running"],
+              apt_updated=apt_updated, **summary)
+
+
+@post("/api/software/update")
+def software_update(handler, body):
+    """Обновить пакеты одного элемента каталога (в фоне)."""
+    name = str(body.get("name") or "")
+    if not software.valid_id(name):
+        return err("некорректный идентификатор")
+    item = software.CATALOG_BY_ID.get(name)
+    if not item:
+        return err("неизвестный элемент каталога", 404)
+    okc, errs = software.update_item(name)
+    if not okc:
+        return err(errs)
+    return done("обновление «%s» запущено — прогресс: Система → "
+                "Пакеты и обновления" % item["name"])
+
+
+@post("/api/software/update_all")
+def software_update_all(handler, body):
+    """Обновить все доступные пакеты, включая системные (в фоне)."""
+    okc, errs = software.update_all()
+    if not okc:
+        return err(errs)
+    return done("обновление всех пакетов запущено — прогресс: Система → "
+                "Пакеты и обновления")
 
 
 @post("/api/software/install")

@@ -89,7 +89,12 @@ const statePill = computed(() => {
   const r = status.value;
   if (!r) return { cls: 'gray', text: 'нет данных' };
   if (!r.available && !r.demo) return { cls: 'warn', text: 'fail2ban не установлен' };
-  if (r.settings?.enabled && r.jail?.exists) return { cls: 'ok', text: 'работает' };
+  if (r.settings?.enabled && r.jail?.exists) {
+    if (!r.demo && !(r.files || []).length) {
+      return { cls: 'warn', text: 'включён, но access-логи не подключены' };
+    }
+    return { cls: 'ok', text: 'работает' };
+  }
   if (r.settings?.enabled) return { cls: 'warn', text: 'включён, jail не запущен' };
   return { cls: 'gray', text: 'выключен' };
 });
@@ -361,6 +366,12 @@ onBeforeUnmount(() => {
     <div v-if="status && !available" class="notice warn" style="margin-bottom:12px">
       fail2ban не установлен. Автобан не сможет работать — установите пакет в
       разделе <router-link to="/software">«Установка ПО»</router-link>.
+    </div>
+    <div v-if="status && autobanOn && !status.demo && !(status.files || []).length"
+         class="notice warn" style="margin-bottom:12px">
+      fail2ban запущен, но не видит access-логи сайтов (используется
+      systemd-journal вместо файлов). Нажмите «Сохранить настройки и конфиги»
+      ниже — панель переключит jail на чтение файлов.
     </div>
     <div v-if="status && status.geo_available === false"
          class="notice warn" style="margin-bottom:12px">

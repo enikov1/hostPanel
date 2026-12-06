@@ -240,6 +240,14 @@ def renew_all():
     дополнительно сверяет фактические сроки с state.json и предупреждает,
     если какой-то сертификат истекает раньше чем через 14 дней."""
     store = CTX.store
+    # IP-сертификат панели продлевается отдельным certbot (5.4+) и не
+    # зависит от системного certbot/LE-сертификатов сайтов.
+    try:
+        from . import panelcert
+        panelcert.renew()
+    except Exception as e:  # noqa: BLE001 — продление панели не должно
+        store.notify("Продление сертификата панели: %s" % str(e)[:200],
+                     "warn")
     if CTX.demo or not have("certbot"):
         return
     le_sites = [s for s in store.data.get("sites", [])

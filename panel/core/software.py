@@ -198,13 +198,6 @@ CATALOG = [
     {"id": "nodejs", "group": "Инструменты", "name": "Node.js + npm",
      "desc": "Среда выполнения JavaScript (для сайтов nginx + Node.js)",
      "apt": ["nodejs", "npm"], "provide_bins": ["node"], "provide_units": []},
-    {"id": "pureftpd", "group": "Файлы", "name": "Pure-FTPd (FTP-сервер)",
-     "desc": "FTP-сервер для аккаунтов из раздела «FTP». Виртуальные "
-             "пользователи, chroot в папку сайта, квоты. Пассивные порты "
-             "30000–30009 нужно открыть в брандмауэре (кнопка в разделе)",
-     "apt": ["pure-ftpd"],
-     "provide_bins": ["pure-ftpd"], "provide_units": ["pure-ftpd"],
-     "post_install": [["systemctl", "enable", "--now", "pure-ftpd"]]},
     {"id": "git", "group": "Инструменты", "name": "Git",
      "desc": "Система контроля версий (деплой из репозитория)",
      "apt": ["git"], "provide_bins": ["git"], "provide_units": []},
@@ -215,6 +208,13 @@ CATALOG = [
     {"id": "unzip", "group": "Инструменты", "name": "Архиваторы",
      "desc": "unzip/zip — работа с архивами в файловом менеджере",
      "apt": ["unzip", "zip"], "provide_bins": ["unzip"], "provide_units": []},
+    {"id": "pureftpd", "group": "Файлы", "name": "Pure-FTPd (FTP-сервер)",
+     "desc": "FTP-сервер для аккаунтов из раздела «FTP». Виртуальные "
+             "пользователи, chroot в папку сайта, квоты. Пассивные порты "
+             "30000–30009 нужно открыть в брандмауэре (кнопка в разделе)",
+     "apt": ["pure-ftpd"],
+     "provide_bins": ["pure-ftpd"], "provide_units": ["pure-ftpd"],
+     "post_install": [["systemctl", "enable", "--now", "pure-ftpd"]]},
 ]
 
 CATALOG_BY_ID = {c["id"]: c for c in CATALOG}
@@ -294,12 +294,172 @@ def item_status(item):
     return "active" if active_unit else "installed"
 
 
-def catalog():
-    """Каталог + статус каждого элемента."""
-    return [{"id": c["id"], "group": c["group"], "name": c["name"],
-             "desc": c["desc"], "status": item_status(c),
-             "apt": " ".join(c["apt"])}
-            for c in CATALOG]
+def dpkg_versions():
+    """Установленные версии пакетов: один вызов dpkg-query.
+
+    Не запускаем отдельную команду на каждый элемент каталога: GET
+    /api/software выполняется под общим STATE_LOCK, лишние процессы
+    заметно тормозят панель.
+    """
+    if CTX.demo:
+        pkgs = CTX.store.data.get("packages", {}) if CTX.store else {}
+        raw = pkgs.get("demo_versions") or {}
+        vers = {}
+        if isinstance(raw, dict):
+            vers.update({str(k): str(v) for k, v in raw.items()})
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    name = item.get("pkg") or item.get("name")
+                    if name:
+                        vers[str(name)] = str(item.get("version") or "demo")
+        for u in pkgs.get("demo_upgradable") or []:
+            vers.setdefault(u.get("pkg", ""), u.get("cur") or "demo")
+        for c in CATALOG:
+            for p in c.get("apt") or []:
+                vers.setdefault(p, "demo")
+        return vers
+    code, out, _err = run(
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Status}\n"],
+        timeout=60)
+    if code != 0:
+        return {}
+    vers = {}
+    for line in (out or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3 or "installed" not in parts[2]:
+            continue
+        name, version = parts[0].strip(), parts[1].strip()
+        if name:
+            vers[name] = version
+    return vers
+
+
+def updates_map():
+    """pkg -> {pkg, cur, new, kind} из packages.upgradable()."""
+    from .packages import upgradable
+    return {u.get("pkg"): u for u in upgradable() if u.get("pkg")}
+
+
+def _item_versions(item, vers, ups):
+    """Версии/обновления одного элемента каталога."""
+    pkgs = [p for p in (item.get("apt") or []) if p]
+    installed = [p for p in pkgs if p in vers]
+    primary = installed[0] if installed else (pkgs[0] if pkgs else "")
+    upd = [ups[p] for p in pkgs if p in ups]
+    details = []
+    for p in pkgs:
+        u = ups.get(p)
+        if p not in vers and not u:
+            continue
+        details.append({"name": p, "version": vers.get(p, ""),
+                        "candidate": (u or {}).get("new", ""),
+                        "update": bool(u)})
+    return {
+        "version": vers.get(primary, ""),
+        "candidate": upd[0]["new"] if upd else "",
+        "update_available": bool(upd),
+        "update_packages": [u["pkg"] for u in upd],
+        "packages": details,
+    }
+
+
+def catalog(updates=None):
+    """Каталог + статус + установленная версия + доступные обновления."""
+    ups = updates_map() if updates is None else updates
+    vers = dpkg_versions()
+    out = []
+    for c in CATALOG:
+        status = item_status(c)
+        extra = _item_versions(c, vers, ups)
+        row = {"id": c["id"], "group": c["group"], "name": c["name"],
+               "desc": c["desc"], "status": status,
+               "installed": status != "missing",
+               "apt": " ".join(c["apt"])}
+        row.update(extra)
+        out.append(row)
+    return out
+
+
+def catalog_bundle():
+    """(каталог, сводка) — чтобы /api/software не звал apt list дважды."""
+    ups = updates_map()
+    items = catalog(ups)
+    return items, {
+        "updates_count": sum(1 for x in items if x.get("update_available")),
+        "packages_updates": len(ups),
+        "installed_count": sum(1 for x in items if x.get("installed")),
+    }
+
+
+def update_item(name):
+    """Обновляет пакеты одного элемента каталога (в фоне)."""
+    item = CATALOG_BY_ID.get(name)
+    if not item:
+        return False, "неизвестный элемент каталога"
+    if item_status(item) == "missing":
+        return False, "%s не установлен" % item["name"]
+    vers = dpkg_versions()
+    ups = updates_map()
+    names = [p for p in (item.get("apt") or [])
+             if p in ups and (CTX.demo or p in vers)]
+    if not names:
+        return False, "для «%s» обновлений нет" % item["name"]
+    from .packages import upgrade_packages
+    return upgrade_packages(names)
+
+
+def update_all():
+    """Обновляет все доступные пакеты, включая системные (в фоне)."""
+    names = [u["pkg"] for u in updates_map().values() if u.get("pkg")]
+    if not names:
+        return False, "обновлений нет"
+    from .packages import upgrade_packages
+    return upgrade_packages(names)
+
+
+def remove(name):
+    """Удаляет элемент каталога (в фоне) с проверкой зависимостей."""
+    item = CATALOG_BY_ID.get(name)
+    if not item:
+        return False, "неизвестный элемент каталога"
+    if item_status(item) == "missing":
+        return False, "%s и так не установлен" % item["name"]
+    for dep in DEPENDS.get(name, ()):
+        used = _used_by(dep[0], dep[1] if len(dep) > 1 else "")
+        if used:
+            return False, ("сначала удалите/переведите сайты: %s"
+                           % ", ".join(used[:5]))
+    from .packages import _run_bg
+    if CTX.demo:
+        def demo_job():
+            _task_log("демо: удаление %s" % item["name"])
+            _task_log("готово")
+        return _run_bg("software-remove", demo_job)
+
+    def job():
+        _task_log("Удаление %s…" % item["name"])
+        # после skip_missing/PHP часть пакетов могла не установиться:
+        # purge полного списка завершался ошибкой «no packages found»
+        installed = [p for p in item["apt"] if p in dpkg_versions()]
+        pkgs = installed or list(item["apt"])
+        code, out, err = run(["apt-get", "purge", "-y"] + pkgs,
+                             timeout=1800, as_root=True, env=APT_ENV)
+        if code != 0:
+            _task_log("ОШИБКА: %s" % ((err or out)[:400]))
+            return
+        # зависимости (например, phpX.Y-common) не входят в список пакета,
+        # но оставляют /etc/php/X.Y — панель продолжала считать версию
+        # установленной; подчищаем автоматически установленные пакеты
+        _task_log("очистка зависимостей (autoremove)…")
+        run(["apt-get", "autoremove", "--purge", "-y"],
+            timeout=1800, as_root=True, env=APT_ENV)
+        _task_log("готово")
+        with STATE_LOCK:
+            CTX.store.notify("Удалено: %s" % item["name"], "warn")
+            CTX.store.log_action("Через каталог ПО удалено: %s" % item["name"])
+            CTX.store.save()
+    return _run_bg("software-remove", job)
 
 
 def _ensure_apt_lists():
@@ -391,46 +551,6 @@ def install(name):
                                  % item["name"])
             CTX.store.save()
     return _run_bg("software-install", job)
-
-
-def remove(name):
-    """Удаляет элемент каталога (в фоне) с проверкой зависимостей."""
-    item = CATALOG_BY_ID.get(name)
-    if not item:
-        return False, "неизвестный элемент каталога"
-    if item_status(item) == "missing":
-        return False, "%s и так не установлен" % item["name"]
-    for dep in DEPENDS.get(name, ()):
-        used = _used_by(dep[0], dep[1] if len(dep) > 1 else "")
-        if used:
-            return False, ("сначала удалите/переведите сайты: %s"
-                           % ", ".join(used[:5]))
-    from .packages import _run_bg
-    if CTX.demo:
-        def demo_job():
-            _task_log("демо: удаление %s" % item["name"])
-            _task_log("готово")
-        return _run_bg("software-remove", demo_job)
-
-    def job():
-        _task_log("Удаление %s…" % item["name"])
-        code, out, err = run(["apt-get", "purge", "-y"] + item["apt"],
-                             timeout=1800, as_root=True, env=APT_ENV)
-        if code != 0:
-            _task_log("ОШИБКА: %s" % ((err or out)[:400]))
-            return
-        # зависимости (например, phpX.Y-common) не входят в список пакета,
-        # но оставляют /etc/php/X.Y — панель продолжала считать версию
-        # установленной; подчищаем автоматически установленные пакеты
-        _task_log("очистка зависимостей (autoremove)…")
-        run(["apt-get", "autoremove", "--purge", "-y"],
-            timeout=1800, as_root=True, env=APT_ENV)
-        _task_log("готово")
-        with STATE_LOCK:
-            CTX.store.notify("Удалено: %s" % item["name"], "warn")
-            CTX.store.log_action("Через каталог ПО удалено: %s" % item["name"])
-            CTX.store.save()
-    return _run_bg("software-remove", job)
 
 
 def valid_id(name):

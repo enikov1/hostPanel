@@ -206,6 +206,16 @@ def _cron_system_jobs(st):
                                                 "30 3,15 * * *"),
                      "command": _panel_cron_cmd("--ssl-renew"),
                      "comment": "автопродление SSL"})
+    # IP-сертификат панели живёт ~6 дней: отдельная частая проверка.
+    # Job добавляется, только если сертификат панели уже настроен.
+    try:
+        from . import panelcert
+        if panelcert.is_configured():
+            jobs.append({"expr": "17 */6 * * *",
+                         "command": _panel_cron_cmd("--panel-cert-renew"),
+                         "comment": "сертификат панели"})
+    except Exception:  # noqa: BLE001 — cron не должен падать из-за этого
+        pass
     if st["settings"].get("weekly_report_enabled"):
         jobs.append({"expr": "0 9 * * 1",
                      "command": _panel_cron_cmd("--weekly-report"),

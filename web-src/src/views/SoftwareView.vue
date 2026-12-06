@@ -7,6 +7,7 @@ import { toast, toastErr } from '../lib/toast';
 import { confirmDlg } from '../lib/confirm';
 import { genPassword } from '../lib/pw';
 import { copyText } from '../lib/clipboard';
+import { beginPanelUpdate } from '../lib/updateState';
 import UiIcon from '../components/UiIcon.vue';
 import BrandLogo from '../components/BrandLogo.vue';
 import AppModal from '../components/AppModal.vue';
@@ -21,6 +22,8 @@ const SW_ICONS: Record<string, string> = {
   php81: 'file', php82: 'file', php83: 'file', php84: 'file', php85: 'file',
   composer: 'pkg', mariadb: 'db', postgresql: 'db', redis: 'zap', memcached: 'zap',
   postfix: 'ext', dovecot: 'archive', mailutils: 'file',
+  'dovecot-sieve': 'archive', bind9: 'network', clamav: 'shield',
+  geoip2: 'globe', pureftpd: 'folder', rclone: 'archive',
   certbot: 'shield', fail2ban: 'shield', nodejs: 'file', git: 'folder', unzip: 'folder',
 };
 
@@ -28,6 +31,9 @@ const router = useRouter();
 
 const loaded = ref(false);
 const catalog = ref<any[]>([]);
+const swMeta = ref<any>({
+  updates_count: 0, packages_updates: 0, installed_count: 0, apt_updated: '',
+});
 const groups = computed<Record<string, any[]>>(() => {
   const g: Record<string, any[]> = {};
   (catalog.value || []).forEach((s: any) => {
@@ -79,9 +85,26 @@ function swName(id: string): string {
     php85: 'PHP 8.5', composer: 'Composer', mariadb: 'MariaDB', postgresql: 'PostgreSQL',
     redis: 'Redis', memcached: 'Memcached', certbot: 'Certbot', fail2ban: 'Fail2ban',
     postfix: 'Postfix', dovecot: 'Dovecot', mailutils: 'Mailutils',
+    'dovecot-sieve': 'Dovecot Sieve', bind9: 'BIND 9', clamav: 'ClamAV',
+    geoip2: 'GeoIP2 для nginx', pureftpd: 'Pure-FTPd', rclone: 'rclone',
     nodejs: 'Node.js + npm', git: 'Git', unzip: 'Архиваторы',
   };
   return map[id] || id;
+}
+
+const TASK_LABELS: Record<string, string> = {
+  'software-install': 'установка ПО',
+  'software-remove': 'удаление ПО',
+  upgrade: 'обновление пакетов',
+  'apt-update': 'обновление индексов apt',
+  'install-php-module': 'установка PHP-модуля',
+  'pma-install': 'установка phpMyAdmin',
+  'pma-remove': 'удаление phpMyAdmin',
+  'ioncube-install': 'установка ionCube',
+  'ioncube-remove': 'удаление ionCube',
+};
+function taskLabel(kind: string): string {
+  return TASK_LABELS[kind] || kind || 'операция';
 }
 
 function swInstall(id: string): void {
@@ -111,11 +134,103 @@ function swRemove(id: string): void {
     });
 }
 
+function swUpdate(id: string): void {
+  const item = catalog.value.find((x: any) => x.id === id);
+  if (!item) return;
+  const cnt = (item.update_packages || []).length || 1;
+  confirmDlg('Обновить ' + swName(id) + '?',
+    'Будет обновлено пакетов: ' + cnt +
+    '. Текущая версия ' + (item.version || '—') +
+    ' → ' + (item.candidate || 'новая') +
+    '. Служба может кратко перезапуститься. Операция идёт в фоне.',
+    async () => {
+      try {
+        const r = await api('/api/software/update',
+          { method: 'POST', body: { name: id } });
+        toast(r.message);
+        wasRunning = true;
+        pollSw();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+function checkAptUpdates(): void {
+  confirmDlg('Проверить обновления?',
+    'Панель выполнит apt-get update и обновит список доступных версий. ' +
+    'Это не устанавливает обновления.',
+    async () => {
+      try {
+        const r = await api('/api/packages/update_index',
+          { method: 'POST', body: {} });
+        toast(r.message);
+        wasRunning = true;
+        pollSw();
+      } catch (e) { toastErr(e); }
+    }, false);
+}
+
+function upgradeAll(): void {
+  const n = swMeta.value.packages_updates || 0;
+  confirmDlg('Обновить все пакеты?',
+    'Будет обновлено пакетов: ' + n + ' (включая системные, если есть). ' +
+    'nginx/PHP/БД могут кратко перезапуститься, для обновления ядра может ' +
+    'потребоваться перезагрузка сервера. Операция идёт в фоне.',
+    async () => {
+      try {
+        const r = await api('/api/software/update_all',
+          { method: 'POST', body: {} });
+        toast(r.message);
+        wasRunning = true;
+        pollSw();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+/* ---------- обновление самой HostPanel ---------- */
+const swUpd = ref<any>(null);
+const swUpdBusy = ref(false);
+let swUpdTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function swUpdCheck(force = false, silent = false): Promise<void> {
+  if (swUpdTimer) { clearTimeout(swUpdTimer); swUpdTimer = null; }
+  if (!silent) swUpdBusy.value = true;
+  try {
+    swUpd.value = await api('/api/panel/update' + (force ? '?force=1' : ''));
+    if (swUpd.value?.task?.running) {
+      swUpdTimer = setTimeout(() => { void swUpdCheck(false, true); }, 2000);
+    }
+  } catch (e) {
+    if (!silent) toastErr(e);
+  } finally {
+    if (!silent) swUpdBusy.value = false;
+  }
+}
+
+function swUpdRun(): void {
+  confirmDlg('Обновить панель?',
+    'Панель скачает версию ' + (swUpd.value?.latest || 'из репозитория') +
+    ' с GitHub, заменит файлы (текущие сохранятся в бэкап) и перезапустится. ' +
+    'Откроется заглушка с ходом обновления — страница обновится сама.',
+    async () => {
+      try {
+        await api('/api/panel/update/run', { method: 'POST', body: {} });
+        beginPanelUpdate(String(swUpd.value?.current || ''),
+                         String(swUpd.value?.latest || ''));
+      } catch (e) { toastErr(e); }
+    });
+}
+
 /* ---------- данные страницы ---------- */
 async function loadSoftware(): Promise<void> {
   try {
     const d = await api('/api/software');
     catalog.value = d.catalog || [];
+    swMeta.value = {
+      updates_count: d.updates_count || 0,
+      packages_updates: d.packages_updates || 0,
+      installed_count: d.installed_count || 0,
+      apt_updated: d.apt_updated || '',
+    };
     loaded.value = true;
   } catch (e) {
     if (!loaded.value) toastErr(e);
@@ -238,10 +353,12 @@ onMounted(() => {
   pollSw();
   loadIoncube();
   appsLoad();
+  swUpdCheck();
 });
 
 onBeforeUnmount(() => {
   if (pollTimer) clearTimeout(pollTimer);
+  if (swUpdTimer) clearTimeout(swUpdTimer);
 });
 </script>
 
@@ -252,9 +369,71 @@ onBeforeUnmount(() => {
         Операции идут в фоне — прогресс виден под списком.</span>
     </div>
 
+    <!-- версии и обновления -->
+    <div class="card" style="margin-bottom:12px">
+      <div class="card-h">
+        <span class="card-t">Версии и обновления</span>
+        <span class="pill" :class="swMeta.packages_updates ? 'warn' : 'ok'"
+              style="margin-left:auto">
+          {{ swMeta.packages_updates
+            ? 'пакетов к обновлению: ' + swMeta.packages_updates
+            : 'всё актуально' }}</span>
+      </div>
+      <div class="kv">
+        <b>Установлено</b><span>{{ swMeta.installed_count }} компонентов</span>
+        <b>Индексы apt</b>
+        <span class="mono">{{ swMeta.apt_updated || 'ещё не обновлялись' }}</span>
+        <b>С обновлением</b>
+        <span>{{ swMeta.updates_count }} компонентов каталога</span>
+      </div>
+      <div class="row" style="margin-top:8px;align-items:center;gap:8px">
+        <button class="btn" @click="checkAptUpdates()">
+          <UiIcon name="refresh" :size="14" /> Проверить обновления</button>
+        <button v-if="swMeta.packages_updates" class="btn primary"
+                @click="upgradeAll()">
+          <UiIcon name="up" :size="14" /> Обновить всё ({{ swMeta.packages_updates }})</button>
+        <router-link to="/packages" class="btn">Все системные пакеты →</router-link>
+      </div>
+    </div>
+
+    <!-- обновление самой панели -->
+    <div class="card" style="margin-bottom:12px">
+      <div class="card-h">
+        <span class="card-t">HostPanel</span>
+        <span v-if="swUpd" class="pill"
+              :class="swUpd.update_available ? 'warn' : 'ok'"
+              style="margin-left:auto">
+          {{ swUpd.update_available ? 'доступна v' + swUpd.latest : 'актуальна' }}</span>
+      </div>
+      <div v-if="swUpd" class="kv">
+        <b>Установлена</b><span class="mono">v{{ swUpd.current }}</span>
+        <b>В репозитории</b><span class="mono">v{{ swUpd.latest }}</span>
+        <b>Источник</b><span class="mono">github.com/{{ swUpd.repo }}</span>
+      </div>
+      <div v-else class="faint" style="font-size:12.5px">Проверяю версию…</div>
+      <div v-if="swUpd && swUpd.error" class="notice warn" style="margin-top:8px">
+        {{ swUpd.error }}</div>
+      <div v-if="swUpd && swUpd.task && swUpd.task.running"
+           class="notice info" style="margin-top:8px">
+        Обновление выполняется…</div>
+      <div v-if="swUpd && swUpd.task && swUpd.task.log && swUpd.task.log.length"
+           class="logbox" style="max-height:150px;margin-top:8px">
+        {{ swUpd.task.log.join('\n') }}</div>
+      <div class="row" style="margin-top:8px;align-items:center;gap:8px">
+        <button class="btn" :disabled="swUpdBusy ||
+                (swUpd && swUpd.task && swUpd.task.running)"
+                @click="swUpdCheck(true)">
+          <UiIcon name="refresh" :size="14" /> Проверить обновления панели</button>
+        <button v-if="swUpd && swUpd.update_available" class="btn primary"
+                :disabled="swUpd.task && swUpd.task.running"
+                @click="swUpdRun()">
+          <UiIcon name="up" :size="14" /> Обновить до v{{ swUpd.latest }}</button>
+      </div>
+    </div>
+
     <!-- фоновая задача: прогресс / история последних операций -->
     <div v-if="taskRunning" class="notice info">
-      <b>Выполняется:</b> {{ taskRunning.kind }} <span class="dot pulse"></span>
+      <b>Выполняется:</b> {{ taskLabel(taskRunning.kind) }} <span class="dot pulse"></span>
       <div class="logbox" style="margin-top:8px;max-height:180px">{{ (taskRunning.log || []).join('\n') }}</div>
     </div>
     <div v-else-if="taskHistory && (taskHistory.history || []).length" class="card" style="margin-top:12px">
@@ -266,7 +445,7 @@ onBeforeUnmount(() => {
            class="row" style="align-items:center;gap:8px;padding:3px 0">
         <span class="pill" :class="x.ok ? 'ok' : 'err'">{{ x.ok ? 'ок' : 'ошибка' }}</span>
         <span class="faint" style="width:110px">{{ (x.finished || '').slice(0, 16) }}</span>
-        <span style="flex:1">{{ x.kind }}{{ x.error ? ' — ' + x.error : '' }}</span>
+        <span style="flex:1">{{ taskLabel(x.kind) }}{{ x.error ? ' — ' + x.error : '' }}</span>
       </div>
     </div>
 
@@ -313,11 +492,22 @@ onBeforeUnmount(() => {
         <div style="flex:1;min-width:0">
           <b>{{ s.name }}</b>
           <div class="muted" style="font-size:12.5px">{{ s.desc }}</div>
+          <div class="faint" style="font-size:12px;margin-top:2px">
+            <span v-if="s.version">Версия: <b class="mono">{{ s.version }}</b></span>
+            <span v-else-if="s.status !== 'missing'">версия неизвестна</span>
+            <span v-else>не установлено</span>
+            <span v-if="s.update_available" class="pill warn" style="margin-left:6px">
+              → {{ s.candidate }}</span>
+          </div>
         </div>
         <span v-if="s.status === 'active'" class="pill ok">работает</span>
         <span v-else-if="s.status === 'installed'" class="pill warn">установлен</span>
         <span v-else class="pill gray">не установлен</span>
         <span style="width:10px"></span>
+        <button v-if="s.update_available" class="btn sm primary"
+                @click="swUpdate(s.id)">
+          <UiIcon name="up" :size="13" /> Обновить</button>
+        <span style="width:6px"></span>
         <button v-if="s.status !== 'missing' && SWSET_IDS[s.id]" class="btn sm" @click="swsetGo(s.id)">
           <UiIcon name="gear" :size="14" /> Настройки</button>
         <span style="width:6px"></span>

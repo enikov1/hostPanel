@@ -79,6 +79,19 @@ def _safe_import_move(staging, docroot):
         shutil.move(src, target)
 
 
+def _cdn_config_stale(site):
+    """Конфиг сайта за Cloudflare должен доверять CF-Connecting-IP."""
+    if site.get("cdn") != "cloudflare" or not site.get("enabled") \
+            or site.get("maintenance"):
+        return False
+    path = templates.nginx_conf_path(site["domain"])
+    try:
+        text = utils.read_text_file(path) or ""
+    except OSError:
+        return True
+    return "real_ip_header CF-Connecting-IP" not in text
+
+
 @get("/api/sites")
 def list_sites(handler, qs):
     st = CTX.store.data
@@ -88,6 +101,15 @@ def list_sites(handler, qs):
         try:
             if cdn_mod.detect_sites(st.get("sites", [])):
                 CTX.store.save()
+            # Для уже отмеченных CF-сайтов конфиг мог быть создан до
+            # определения CDN: без real_ip в логах IP edge-серверов,
+            # а fail2ban их игнорирует. Догоняем один раз.
+            for s in st.get("sites", []):
+                if _cdn_config_stale(s):
+                    okc, err = templates.write_site_configs(s)
+                    if not okc:
+                        utils.log("CDN real_ip %s: %s"
+                                  % (s.get("domain"), err))
         except Exception:  # noqa: BLE001
             pass
     out = []
@@ -1365,21 +1387,13 @@ def site_dns_check(handler, qs, sid):
         return err("сайт не найден", 404)
     from ..context import run
     domain = site["domain"]
-    code, out, _ = run(["getent", "ahosts", domain], timeout=15)
-    resolved = set()
-    if code == 0:
-        for ln in out.splitlines():
-            parts = ln.split()
-            if parts:
-                resolved.add(parts[0])
-    resolved = sorted(resolved)
-    ipv6 = [ip for ip in resolved if ":" in ip]
-    ipv4 = [ip for ip in resolved if ":" not in ip]
+    ipv4 = [ip for ip in _dig(domain, "A") if ":" not in ip]
+    ipv6 = [ip for ip in _dig(domain, "AAAA") if ":" in ip]
     code2, out2, _ = run(["hostname", "-I"], timeout=10)
     server_ips = out2.split() if code2 == 0 else []
-    dns_ok = bool(resolved) and any(ip in server_ips for ip in ipv4)
+    dns_ok, via = _a_ok(site, ipv4, server_ips)
     return ok(domain=domain, ipv4=ipv4, ipv6=ipv6,
-              server_ips=server_ips, dns_ok=dns_ok)
+              server_ips=server_ips, dns_ok=dns_ok, via=via)
 
 
 @get("/api/site/:sid/load")
@@ -1399,13 +1413,16 @@ PHP_EOL = {"7.4": "2022-11-28", "8.0": "2023-11-26", "8.1": "2025-12-31",
 
 
 
-def _audit_fetch(path, host, https=False, gzip=False, no_redirect=False):
-    """GET на собственный веб-сервер по 127.0.0.1 с нужным Host —
-    работает даже если DNS домена ещё не настроен."""
+def _audit_fetch(path, host, https=False, gzip=False, no_redirect=False,
+                 ip=None):
+    """GET на собственный веб-сервер по нужному адресу с Host —
+    работает даже если DNS домена ещё не настроен. ip берём из
+    привязки сайта: 127.0.0.1 попадал в default-vhost и давал 404."""
     import ssl as _ssl
     import urllib.error
     import urllib.request
-    url = ("https://" if https else "http://") + "127.0.0.1" + path
+    target = ip or "127.0.0.1"
+    url = ("https://" if https else "http://") + target + path
     headers = {"Host": host, "User-Agent": "HostPanel/audit"}
     if gzip:
         headers["Accept-Encoding"] = "gzip"
@@ -1454,6 +1471,7 @@ def site_audit(handler, qs, sid):
     perf = site.get("perf") or {}
     ssl_info = site.get("ssl") or {}
     has_ssl = ssl_info.get("kind") not in ("", "none")
+    check_ip = health._site_check_ip(site)
 
     # в демо нет веб-сервера — синтезируем результаты из состояния
     if CTX.demo:
@@ -1494,16 +1512,16 @@ def site_audit(handler, qs, sid):
                       max(1, len([c for c in checks if c["status"] != "skip"])))
         return ok(checks=checks, score=score, demo=True)
 
-    # 1. DNS (реальный резолв домена)
+    # 1. DNS (публичный резолв, Cloudflare-прокси учитывается)
     from ..context import run as _run
-    code, out, _ = _run(["getent", "ahosts", domain], timeout=15)
-    resolved = {ln.split()[0] for ln in (out or "").splitlines()
-                if ln.split()}
+    a_records = [ip for ip in _dig(domain, "A") if ":" not in ip]
     code2, out2, _ = _run(["hostname", "-I"], timeout=10)
     server_ips = out2.split() if code2 == 0 else []
-    if resolved and any(ip in server_ips for ip in resolved
-                        if ":" not in ip):
-        add("DNS домена", "ok", "домен указывает на этот сервер")
+    dns_ok, via = _a_ok(site, a_records, server_ips)
+    if dns_ok:
+        add("DNS домена", "ok",
+            "домен за Cloudflare" if via == "cloudflare"
+            else "домен указывает на этот сервер")
     else:
         add("DNS домена", "fail", "домен не указывает на сервер",
             "Добавьте у регистратора A-запись: %s → %s. "
@@ -1511,7 +1529,7 @@ def site_audit(handler, qs, sid):
             % (domain, ", ".join(server_ips[:2]) or "IP сервера"))
 
     # 2. HTTP-ответ
-    code, _h = _audit_fetch("/", domain)
+    code, _h = _audit_fetch("/", domain, ip=check_ip)
     if 200 <= code < 400:
         add("Сайт отвечает по HTTP", "ok", "HTTP %d" % code)
     elif code == 503 and site.get("maintenance"):
@@ -1526,7 +1544,7 @@ def site_audit(handler, qs, sid):
             "Выпустите бесплатный Let's Encrypt во вкладке «SSL» — "
             "сайт откроется по https:// с замочком.")
     else:
-        hcode, _ = _audit_fetch("/", domain, https=True)
+        hcode, _ = _audit_fetch("/", domain, https=True, ip=check_ip)
         if 200 <= hcode < 400:
             add("Сайт отвечает по HTTPS", "ok", "HTTP %d" % hcode)
         else:
@@ -1545,7 +1563,7 @@ def site_audit(handler, qs, sid):
                 "Перевыпустите сертификат во вкладке «SSL» (Let's Encrypt "
                 "продлевается автоматически, если включено «Автопродление» "
                 "на странице «Планировщик»).")
-        rcode, _ = _audit_fetch("/", domain, no_redirect=True)
+        rcode, _ = _audit_fetch("/", domain, no_redirect=True, ip=check_ip)
         if rcode in (301, 302, 308):
             add("Редирект HTTP → HTTPS", "ok", "HTTP %d" % rcode)
         else:
@@ -1557,7 +1575,8 @@ def site_audit(handler, qs, sid):
     base_https = has_ssl
 
     # 4. Сжатие (gzip)
-    code, h = _audit_fetch("/", domain, https=base_https, gzip=True)
+    code, h = _audit_fetch("/", domain, https=base_https, gzip=True,
+                           ip=check_ip)
     enc = (h.get("Content-Encoding") or "").lower()
     if "gzip" in enc or "br" in enc:
         add("Сжатие ответов (gzip)", "ok", enc)
@@ -1570,7 +1589,7 @@ def site_audit(handler, qs, sid):
 
     # 5. Кэш статики
     code, h = _audit_fetch("/hostpanel-audit-check.css", domain,
-                           https=base_https, no_redirect=True)
+                           https=base_https, no_redirect=True, ip=check_ip)
     cc = h.get("Cache-Control") or h.get("Expires") or ""
     if "max-age" in cc or h.get("Expires"):
         add("Кэш статики в браузере", "ok", cc[:60])
@@ -1583,7 +1602,7 @@ def site_audit(handler, qs, sid):
 
     # 6. Заголовки безопасности
     if has_ssl:
-        code, h = _audit_fetch("/", domain, https=True)
+        code, h = _audit_fetch("/", domain, https=True, ip=check_ip)
         hsts = h.get("Strict-Transport-Security") or ""
         if hsts:
             add("Заголовок HSTS", "ok", hsts[:50])
@@ -1756,8 +1775,8 @@ def save_security(handler, body):
     ip_deny = [ip.strip() for ip in (updates.get("ip_deny") or [])
                if ip.strip()]
     for ip in ip_allow + ip_deny:
-        if not utils.valid_ip(ip):
-            return err("некорректный IP: %s" % ip)
+        if not utils.valid_ip_net(ip):
+            return err("некорректный IP или подсеть: %s" % ip)
     try:
         rate = int(updates.get("rate_limit") or 0)
         burst = int(updates.get("rate_burst") or 20)
@@ -1864,17 +1883,60 @@ def countries(handler, qs):
 # -- DNS-диагностика домена --------------------------------------------------
 
 def _dig(name, rtype):
-    """dig +short с fallback на getent (если утилиты нет — пусто)."""
+    """DNS через публичные резолверы, а не systemd-resolved.
+
+    systemd-resolved отдаёт записи из /etc/hosts (там домен сервера
+    часто привязан к 127.0.1.1), из-за чего проверка DNS ложно падала.
+    """
     from ..context import run as _run, have as _have
+    import ipaddress as _ip
     if _have("dig"):
+        for server in ("1.1.1.1", "8.8.8.8"):
+            code, out, _ = _run(
+                ["dig", "+short", "+time=3", "+tries=1",
+                 "@" + server, name, rtype], timeout=15)
+            if code != 0:
+                continue
+            vals = [x.strip() for x in (out or "").splitlines() if x.strip()]
+            if vals:
+                return vals
+        # последняя попытка — системный DNS, но без loopback/private
         code, out, _ = _run(["dig", "+short", name, rtype], timeout=15)
-        if code == 0:
-            return [x.strip() for x in (out or "").splitlines() if x.strip()]
+        vals = [x.strip() for x in (out or "").splitlines() if x.strip()]
+        if rtype == "A":
+            good = []
+            for v in vals:
+                try:
+                    if _ip.ip_address(v).is_global:
+                        good.append(v)
+                except ValueError:
+                    pass
+            return good
+        return vals
     if rtype == "A":
         code, out, _ = _run(["getent", "ahosts", name], timeout=15)
-        return sorted({ln.split()[0] for ln in (out or "").splitlines()
-                       if ln.split() and ":" not in ln.split()[0]})
+        good = []
+        for line in (out or "").splitlines():
+            parts = line.split()
+            if not parts or ":" in parts[0]:
+                continue
+            try:
+                if _ip.ip_address(parts[0]).is_global:
+                    good.append(parts[0])
+            except ValueError:
+                pass
+        return sorted(set(good))
     return []
+
+
+def _a_ok(site, ips, server_ips):
+    """A-запись ведёт на этот сервер или на Cloudflare-прокси."""
+    if any(ip in server_ips for ip in ips if ":" not in ip):
+        return True, "server"
+    if site.get("cdn") == "cloudflare" and any(
+            cdn_mod.is_cloudflare_ip(ip) for ip in ips):
+        return True, "cloudflare"
+    return False, ""
 
 
 @get("/api/site/:sid/dns_full")
@@ -1905,13 +1967,13 @@ def site_dns_full(handler, qs, sid):
     ns = _dig(domain, "NS")
     txt = _dig(domain, "TXT")
     spf = [t for t in txt if t.lower().startswith("v=spf1")]
-    a_match = bool(a) and any(ip in server_ips for ip in a)
+    a_match, a_via = _a_ok(site, a, server_ips)
+    www_ok, www_via = _a_ok(site, www, server_ips) if www else (False, "")
     recommended_spf = "v=spf1 a mx -all"
     return ok(domain=domain, server_ips=server_ips,
-              a={"current": a, "ok": a_match},
+              a={"current": a, "ok": a_match, "via": a_via},
               aaaa={"current": aaaa},
-              www={"current": www, "ok": bool(www) and
-                   any(ip in server_ips for ip in www)},
+              www={"current": www, "ok": www_ok, "via": www_via},
               mx={"current": mx}, ns={"current": ns},
               spf={"current": spf, "ok": bool(spf),
                    "recommended": recommended_spf})

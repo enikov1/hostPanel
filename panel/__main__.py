@@ -30,6 +30,9 @@ def main():
     ap.add_argument("--ssl-renew", action="store_true",
                     help="служебный режим для cron: продлить SSL-сертификаты "
                          "и проверить сроки")
+    ap.add_argument("--panel-cert-renew", action="store_true",
+                    help="служебный режим для cron: продлить IP-сертификат "
+                         "самой панели (Let's Encrypt)")
     ap.add_argument("--weekly-report", action="store_true",
                     help="служебный режим для cron: еженедельный отчёт "
                          "администратору (e-mail/Telegram)")
@@ -46,6 +49,17 @@ def main():
             CTX.store.save()
             CTX.store.log_action("Сброшен IP-allowlist панели (CLI)")
             print("IP-allowlist панели сброшен — доступ снова разрешён всем.")
+        return
+
+    if args.panel_cert_renew:
+        home = args.home or config.DEFAULT_HOME
+        set_context(False, home, Store(home, demo=False))
+        from .core import panelcert
+        try:
+            panelcert.renew()
+        except Exception as e:  # noqa: BLE001
+            utils.log("Продление сертификата панели провалилось: %s" % e)
+            raise SystemExit(1)
         return
 
     if args.ssl_renew:
@@ -107,6 +121,14 @@ def main():
         f2b_mod.ensure_applied()
     except Exception as e:  # noqa: BLE001
         utils.log("автобан: %s" % e)
+
+    # IP-сертификат панели: если осталось меньше двух дней — продлить
+    # в фоне, не задерживая запуск HTTP-сервера.
+    from .core import panelcert as panelcert_mod
+    try:
+        panelcert_mod.ensure_fresh_async()
+    except Exception as e:  # noqa: BLE001
+        utils.log("panelcert: %s" % e)
 
     from .server import Handler
     from http.server import ThreadingHTTPServer

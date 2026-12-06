@@ -122,9 +122,11 @@ def geo_config_for_site(site):
 
 
 def ip_filters(sec):
-    """Разрешённые/запрещённые IP: allow/deny для nginx."""
-    allow = [ip for ip in (sec.get("ip_allow") or []) if utils.valid_ip(ip)]
-    deny = [ip for ip in (sec.get("ip_deny") or []) if utils.valid_ip(ip)]
+    """Разрешённые/запрещённые IP: allow/deny для nginx (IPv4/IPv6/CIDR)."""
+    allow = [ip for ip in (sec.get("ip_allow") or [])
+             if utils.valid_ip_net(ip)]
+    deny = [ip for ip in (sec.get("ip_deny") or [])
+            if utils.valid_ip_net(ip)]
     if not allow and not deny:
         return ""
     lines = ["    # IP-фильтры HostPanel"]
@@ -242,6 +244,10 @@ def _ref_lines_for(sec):
         if utils.valid_domain(d) and _safe_pattern(d):
             lines.append('    ~*https?://([^/]*\\.)?%s deny;'
                          % d.strip().replace(".", "\\."))
+    # белый список: всё, что не совпало с allow выше, запрещаем.
+    # В nginx map первое совпадение выигрывает, поэтому catch-all — в конце.
+    if sec.get("ref_allow"):
+        lines.append('    ~*.+ deny;')
     return lines
 
 
@@ -373,8 +379,10 @@ def site_section(site, sec=None):
 
 def apache_filters(sec):
     """Фильтры для Apache (упрощённо: IP-списки и боты)."""
-    allow = [ip for ip in (sec.get("ip_allow") or []) if utils.valid_ip(ip)]
-    deny = [ip for ip in (sec.get("ip_deny") or []) if utils.valid_ip(ip)]
+    allow = [ip for ip in (sec.get("ip_allow") or [])
+             if utils.valid_ip_net(ip)]
+    deny = [ip for ip in (sec.get("ip_deny") or [])
+            if utils.valid_ip_net(ip)]
     lines = []
     for ip in deny:
         lines.append("    <Location />\n        Require not ip %s\n"
