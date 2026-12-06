@@ -139,7 +139,9 @@ def list_dbs(engine="mysql"):
             for line in out2.splitlines():
                 parts = line.split("\t")
                 if len(parts) == 3:
-                    sizes[parts[0]] = (int(parts[1] or 0) * 1024,
+                    # DATA_LENGTH+INDEX_LENGTH уже в байтах; раньше здесь
+                    # было *1024 — размер завышался ровно в 1024 раза
+                    sizes[parts[0]] = (int(parts[1] or 0),
                                        int(parts[2] or 0))
         for line in stdout.splitlines():
             p = line.split("\t")
