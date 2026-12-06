@@ -309,7 +309,7 @@ def install(site_domain, protect=True, password=""):
             # иначе location /pma/ (и basic-auth) не попадёт в vhost,
             # а phpMyAdmin останется открыт через общий PHP-локейшн.
             with STATE_LOCK:
-                site.setdefault("apps", {})["pma"] = {
+                _apps(site)["pma"] = {
                     "protected": bool(protect), "user": "pma",
                     "password": pw, "version": PMA_VERSION,
                     "config_v": 3, "ts": utils.now_str()}
@@ -339,7 +339,7 @@ def install(site_domain, protect=True, password=""):
                         % cerr, "error")
                     return
             with STATE_LOCK:
-                site.setdefault("apps", {})["pma"] = {
+                _apps(site)["pma"] = {
                     "protected": bool(protect), "user": "pma",
                     "password": pw, "version": PMA_VERSION,
                     "config_v": 4, "ts": utils.now_str()}
@@ -361,6 +361,15 @@ def install(site_domain, protect=True, password=""):
             shutil.rmtree(tmp, ignore_errors=True)
 
     return _run_bg("pma-install", job)
+
+
+def _apps(site):
+    """apps всегда словарь: в старом state там могло быть None."""
+    apps = site.get("apps")
+    if not isinstance(apps, dict):
+        apps = {}
+        site["apps"] = apps
+    return apps
 
 
 def _ensure_php_modules(site):

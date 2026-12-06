@@ -175,6 +175,9 @@ def main():
         ok, terr = _tpl.ensure_default_placeholder()
         if not ok:
             utils.log("заглушка IP: %s" % terr)
+        ok, terr = _tpl.ensure_admin_placeholder_tls()
+        if not ok:
+            utils.log("HTTPS-заглушка IP: %s" % terr)
     except Exception as e:  # noqa: BLE001
         utils.log("заглушка IP: %s" % e)
 

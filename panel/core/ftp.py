@@ -12,7 +12,10 @@ chroot в папку сайта (родитель public_html) и права www
 import os
 import re
 import secrets
+import shutil
 import socket
+import tempfile
+from pathlib import Path
 
 from .. import utils
 from ..context import CTX, run, have
@@ -105,6 +108,20 @@ def _site_home(site):
     return home
 
 
+def _safe_home(raw):
+    """Путь chroot только внутри /var/www (защита от правок state)."""
+    if CTX.demo:
+        return ""
+    try:
+        root = Path(CTX.www_root).resolve()
+        home = Path(str(raw or "")).resolve()
+    except (OSError, ValueError):
+        return ""
+    if home == root or not home.is_relative_to(root):
+        return ""
+    return str(home)
+
+
 def _uid_gid():
     code, out, _ = run(["id", "-u", "www-data"], timeout=8)
     uid = (out or "").strip() if code == 0 else "33"
@@ -114,16 +131,40 @@ def _uid_gid():
 
 
 def _hash_password(password):
-    """SHA-512 crypt через openssl (без интерактивного pure-pw)."""
+    """Хеш в формате самого Pure-FTPd (argon2id на Ubuntu 24.04).
+
+    Раньше панель писала SHA-512 crypt, но эта сборка Pure-FTPd
+    аутентифицирует только по argon2id: вход зависал на команде PASS.
+    Просим хеш у pure-pw через временный passwd-файл — так формат
+    гарантированно совпадает с сервером.
+    """
     if CTX.demo:
-        return "$6$demo$" + secrets.token_hex(16)
-    salt = secrets.token_hex(8)
-    # пароль через stdin, а не argv: иначе виден в ps/proc соседям
-    code, out, err = run(["openssl", "passwd", "-6", "-salt", salt,
-                          "-stdin"], input_text=password + "\n", timeout=15)
-    if code == 0 and (out or "").startswith("$6$"):
-        return out.strip()
-    return ""
+        return "$argon2id$demo$" + secrets.token_hex(16)
+    if not have("pure-pw"):
+        return ""
+    uid, gid = _uid_gid()
+    tmpdir = tempfile.mkdtemp(prefix="hp-ftp-hash-")
+    passwd = os.path.join(tmpdir, "passwd")
+    login = "hph" + secrets.token_hex(6)
+    try:
+        code, out, err = run(
+            ["pure-pw", "useradd", login, "-u", uid, "-g", gid,
+             "-d", "/tmp", "-f", passwd],
+            input_text=password + "\n" + password + "\n",
+            as_root=True, timeout=30)
+        if code != 0:
+            return ""
+        try:
+            with open(passwd, "r", encoding="utf-8") as f:
+                line = (f.readline() or "").strip()
+        except OSError:
+            return ""
+        parts = line.split(":")
+        if len(parts) > 2 and parts[1].startswith("$"):
+            return parts[1]
+        return ""
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def _write_passwd():
@@ -134,12 +175,16 @@ def _write_passwd():
     lines = []
     for a in _accounts():
         login = a.get("login") or ""
-        home = a.get("path") or ""
+        home = _safe_home(a.get("path"))
         pwhash = a.get("password_hash") or ""
         if not _LOGIN_RE.match(login) or not pwhash or not home:
             continue
-        lines.append("%s:%s:%s:%s::%s:/bin/false"
-                     % (login, pwhash, uid, gid, home))
+        # формат virtual-passwd Pure-FTPd: пустой shell и 12 пустых
+        # хвостовых полей; /./ отмечает точку chroot. Поле "0" или
+        # /bin/false в седьмой колонке ломает аутентификацию.
+        chroot = home.rstrip("/") + "/./"
+        lines.append(":".join([login, pwhash, uid, gid, "", chroot]
+                              + [""] * 12))
     try:
         os.makedirs(os.path.dirname(FTP_PASSWD), exist_ok=True)
         tmp = FTP_PASSWD + ".hp-tmp"
@@ -162,10 +207,12 @@ def _write_passwd():
     # через usermod (пароль при этом не запрашивается)
     for a in _accounts():
         quota = int(a.get("quota_mb") or 0)
-        if quota <= 0:
+        home = _safe_home(a.get("path"))
+        if quota <= 0 or not home:
             continue
         code, out, err = run(
             ["pure-pw", "usermod", a["login"], "-f", FTP_PASSWD,
+             "-u", uid, "-g", gid, "-d", home,
              "-N", str(quota), "-m"], as_root=True, timeout=30)
         if code != 0:
             return False, ("квота %s: %s"
@@ -174,10 +221,41 @@ def _write_passwd():
     return True, ""
 
 
+def _write_auth():
+    """Включает puredb в /etc/pure-ftpd/auth.
+
+    pure-ftpd-wrapper читает только симлинки, имя цели должно быть
+    PureDB. Без этого служба запускается без "-l puredb", и вход
+    виртуальных пользователей невозможен (PAM/Unix не подходят).
+    """
+    if CTX.demo:
+        return True, ""
+    try:
+        root = Path("/etc/pure-ftpd/auth").resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        for child in root.iterdir():
+            if not child.is_relative_to(root):
+                continue
+            try:
+                target = child.resolve(strict=False)
+            except OSError:
+                continue
+            if (child.name == "50pure" or target.name in
+                    ("PureDB", "PAMAuthentication", "UnixAuthentication")):
+                if child.is_symlink() or child.is_file():
+                    child.unlink()
+        link = root / "50pure"
+        link.symlink_to(Path(FTP_CONF) / "PureDB")
+        return True, ""
+    except OSError as e:
+        return False, str(e)
+
+
 def _write_conf(tls=False):
     """Конфигурация Pure-FTPd: только virtual users, chroot, порты."""
     if CTX.demo:
         return True, ""
+    uid, _gid = _uid_gid()
     opts = {
         "PureDB": FTP_PDB,
         "PAMAuthentication": "no",
@@ -186,22 +264,25 @@ def _write_conf(tls=False):
         "NoAnonymous": "yes",
         "MaxClientsNumber": "30",
         "PassivePortRange": PASSIVE_PORTS,
+        # виртуальные пользователи работают от www-data (uid 33);
+        # дефолтный MinUID=1000 не пускал их вовсе
+        "MinUID": uid,
     }
     if tls:
         opts["TLS"] = "1"
-        opts["CertFile"] = FTP_TLS_PEM
     try:
         os.makedirs(FTP_CONF, exist_ok=True)
         for key, val in opts.items():
             with open(_conf_path(key), "w", encoding="utf-8") as f:
                 f.write(val + "\n")
-        if not tls:
-            # выключаем ранее включённый FTPS, если сертификат не создался
-            for key in ("TLS", "CertFile"):
-                try:
-                    os.remove(_conf_path(key))
-                except OSError:
-                    pass
+        # CertFile не поддерживается pure-ftpd-wrapper и валит запуск;
+        # сертификат и так лежит по стандартному пути. TLS убираем,
+        # если сертификат не создался.
+        for key in (("CertFile",) if tls else ("CertFile", "TLS")):
+            try:
+                os.remove(_conf_path(key))
+            except OSError:
+                pass
         return True, ""
     except (OSError, ValueError) as e:
         return False, str(e)
@@ -252,6 +333,9 @@ def _restart():
 def _apply():
     tls, tls_err = _ensure_tls()
     okc, err = _write_conf(tls)
+    if not okc:
+        return False, err
+    okc, err = _write_auth()
     if not okc:
         return False, err
     okc, err = _write_passwd()

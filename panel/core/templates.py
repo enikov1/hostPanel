@@ -534,11 +534,13 @@ def _write_site_configs_impl(site, old_domain=None):
                 "    location ~* \\.(?:jpe?g|png|gif|webp|svg|ico|css|js|"
                 "woff2?|ttf|eot)$ {\n"
                 "        valid_referers none blocked server_names\n"
-                "            *.google.com *.google.ru *.googleusercontent.com\n"
-                "            *.yandex.ru *.yandex.com *.yandex.net\n"
-                "            *.bing.com *.msn.com *.mail.ru *.rambler.ru\n"
-                "            *.duckduckgo.com *.yahoo.com *.baidu.com\n"
-                "            *.petalsearch.com;\n"
+                "            google.com *.google.com google.ru *.google.ru\n"
+                "            googleusercontent.com *.googleusercontent.com\n"
+                "            yandex.ru *.yandex.ru yandex.com *.yandex.com\n"
+                "            yandex.net *.yandex.net bing.com *.bing.com msn.com\n"
+                "            *.msn.com mail.ru *.mail.ru rambler.ru *.rambler.ru\n"
+                "            duckduckgo.com *.duckduckgo.com yahoo.com *.yahoo.com\n"
+                "            baidu.com *.baidu.com petalsearch.com *.petalsearch.com;\n"
                 "        if ($invalid_referer) { return 403; }\n"
                 "    }")
         if extra_blocks:
@@ -720,11 +722,7 @@ def webserver_reload():
 
 
 def ensure_default_placeholder():
-    """Заглушка для голого IP: HTTP и HTTPS с сертификатом панели.
-
-    Без default_server на 443 запрос с неизвестным Host попадал в первый
-    SSL-vhost (чужой сайт).  Панель обновляет этот конфиг при старте.
-    """
+    """HTTP-заглушка для голого IP (404 + noindex)."""
     if CTX.demo:
         return True, ""
     site_dir = config.DEFAULT_SITE_DIR
@@ -736,20 +734,11 @@ def ensure_default_placeholder():
                 f.write(config.DEFAULT_PLACEHOLDER_HTML)
     except OSError as e:
         return False, str(e)
-    cert = os.path.join(CTX.home, "certs", "panel", "panel.crt")
-    key = os.path.join(CTX.home, "certs", "panel", "panel.key")
-    tls = ""
-    if os.path.isfile(cert) and os.path.isfile(key):
-        tls = ("    listen 443 ssl default_server;\n"
-               "    ssl_certificate %s;\n"
-               "    ssl_certificate_key %s;\n"
-               "    ssl_protocols TLSv1.2 TLSv1.3;\n" % (cert, key))
     content = (
         "# HostPanel: заглушка для голого IP-адреса (404 + noindex).\n"
         "server {\n"
         "    listen 80 default_server;\n"
         "    listen [::]:80 default_server;\n"
-        "%s"
         "    server_name _;\n"
         "    add_header X-Robots-Tag \"noindex, nofollow\" always;\n"
         "    error_page 404 /placeholder.html;\n"
@@ -758,7 +747,7 @@ def ensure_default_placeholder():
         "        root %s;\n"
         "    }\n"
         "    location / { return 404; }\n"
-        "}\n" % (tls, site_dir))
+        "}\n" % site_dir)
     path = "/etc/nginx/sites-available/default"
     try:
         old = ""
@@ -777,6 +766,60 @@ def ensure_default_placeholder():
         if code != 0:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(old)
+            return False, "nginx -t: %s" % ((err or out or "?")[:300])
+        run(["systemctl", "reload", "nginx"], as_root=True, timeout=30)
+        return True, ""
+    except OSError as e:
+        return False, str(e)
+
+
+def ensure_admin_placeholder_tls():
+    """default_server на <IP>:443, иначе неизвестный Host получает чужой сайт.
+
+    nginx выбирает default server внутри группы listen-адресов: default
+    на 0.0.0.0:443 не перекрывает сайты, слушающие конкретный IP:443.
+    """
+    if CTX.demo:
+        return True, ""
+    path = "/etc/nginx/sites-available/hostpanel-admin.conf"
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        return False, str(e)
+    ips = set()
+    for site in CTX.store.data.get("sites", []):
+        ip = str(site.get("ip") or "").strip()
+        if ip and ":" not in ip:
+            ips.add(ip)
+    code, out, _ = run(["hostname", "-I"], timeout=10)
+    if code == 0:
+        for ip in (out or "").split():
+            if ":" not in ip and not ip.startswith("127."):
+                ips.add(ip)
+    if not ips:
+        return True, ""
+    changed = False
+    lines = text.splitlines()
+    for ip in sorted(ips):
+        rule = "    listen %s:443 ssl default_server;" % ip
+        if rule in lines:
+            continue
+        for i, line in enumerate(lines):
+            if line.strip() == "listen 443 ssl default_server;":
+                lines.insert(i + 1, rule)
+                changed = True
+                break
+    if not changed:
+        return True, ""
+    new = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new)
+        code, out, err = run(["nginx", "-t"], timeout=30)
+        if code != 0:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
             return False, "nginx -t: %s" % ((err or out or "?")[:300])
         run(["systemctl", "reload", "nginx"], as_root=True, timeout=30)
         return True, ""
