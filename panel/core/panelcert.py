@@ -186,6 +186,32 @@ def _parse_version(text):
     return (int(m.group(1)), int(m.group(2)))
 
 
+def _certbot_error(out, err):
+    """Короткая суть ошибки certbot без deprecation-шума."""
+    text = (out or "") + "\n" + (err or "")
+    clean = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        low = s.lower()
+        if ("cryptographydeprecationwarning" in low
+                or s.startswith("from cryptography")
+                or s.startswith("from acme")
+                or "saving debug log" in low
+                or "deprecated" in low):
+            continue
+        clean.append(s)
+    for s in clean:
+        low = s.lower()
+        if (low.startswith(("detail:", "type:", "identifier:"))
+                or "invalid response" in low
+                or "some challenges have failed" in low
+                or "too many" in low):
+            return s[:400]
+    return " ".join(clean[-6:])[:400] or "неизвестная ошибка certbot"
+
+
 def certbot_version():
     """(кортеж, строка) для панельного certbot; пусто — не установлен."""
     p = certbot_paths()
@@ -552,9 +578,14 @@ def issue_ip(log=_log, dry_run=False, force=False):
     code, out, err = run(_certbot_cmd(args), timeout=900, as_root=True)
     text = (out or "") + ("\n" + err if err else "")
     for line in text.splitlines()[-20:]:
-        log(line.strip())
+        s = line.strip()
+        if not s or "CryptographyDeprecationWarning" in s or \
+                s.startswith("from cryptography") or \
+                "Saving debug log" in s:
+            continue
+        log(s)
     if code != 0:
-        raise RuntimeError("certbot: %s" % (err or out or "ошибка")[-400:])
+        raise RuntimeError("certbot: %s" % _certbot_error(out, err))
     if dry_run:
         log("проверка certbot пройдена")
         return
@@ -586,8 +617,8 @@ def renew(log=_log, force=False):
     log("проверяю продление сертификата панели…")
     code, out, err = run(_certbot_cmd(args), timeout=1800, as_root=True)
     if code != 0:
-        msg = (err or out or "certbot renew завершился с ошибкой")[-400:]
-        _save_state(last_error=msg.strip())
+        msg = _certbot_error(out, err)
+        _save_state(last_error=msg)
         _notify("Не удалось продлить сертификат панели", msg, "warn")
         raise RuntimeError("certbot renew: %s" % msg)
     # deploy-hook обычно уже скопировал файлы; повторяем идемпотентно

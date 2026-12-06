@@ -582,7 +582,7 @@ function dbDel(name: string, engine: string): void {
                 <td>{{ db.tables || 0 }}</td>
                 <td>{{ fmtSize(db.size_bytes) }}</td>
                 <td>
-                  <div class="actions-cell">
+                  <div class="actions-cell" style="flex-wrap:wrap;justify-content:flex-end;max-width:420px">
                     <button class="btn sm" title="Скачать дамп базы (.sql)"
                             @click="dbExport(db)">
                       <UiIcon name="down" :size="14" /> Экспорт</button>

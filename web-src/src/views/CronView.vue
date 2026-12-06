@@ -655,7 +655,7 @@ const tmplOpen = ref(false);
         </div>
       </div>
 
-      <div class="toolbar">
+      <div class="toolbar" style="flex-wrap:wrap;gap:8px">
         <button class="btn primary" @click="openEdit(-1)">
           <UiIcon name="plus" :size="15" />Добавить задачу</button>
         <span class="spacer"></span>

@@ -63,9 +63,11 @@ def _parse_access_lines(lines, filtr=None):
         d = st["daily"].setdefault(day, {"requests": 0, "bytes": 0})
         d["requests"] += 1
         d["bytes"] += int(size) if size.isdigit() else 0
-        # топ User-Agent: только семья (первый «товарный» токен)
+        # топ User-Agent: только семья (первый «товарный» токен).
+        # Служебные запросы самой панели в анализ не включаем — иначе
+        # «HostPanel/health» предлагается заблокировать.
         ua_family = ua.split(" ")[0][:60] if ua and ua != "-" else ""
-        if ua_family:
+        if ua_family and not ua.startswith("HostPanel/"):
             st["uas"][ua_family] = st["uas"].get(ua_family, 0) + 1
     return st
 

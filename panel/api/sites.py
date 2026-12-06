@@ -123,6 +123,14 @@ def list_sites(handler, qs):
             if isinstance(val, dict):
                 d[key] = {k: v for k, v in val.items() if k not in (
                     "db_password", "admin_token", "admin_password")}
+        # пароль phpMyAdmin тоже не нужен в общем списке: доступы
+        # выдаются по явному запросу /api/apps/access
+        apps = d.get("apps")
+        if isinstance(apps, dict):
+            d["apps"] = copy.deepcopy(apps)
+            for app in d["apps"].values():
+                if isinstance(app, dict):
+                    app.pop("password", None)
         eng = d.get("engines")
         if isinstance(eng, dict):
             d["engines"] = {
@@ -1430,15 +1438,16 @@ def _audit_fetch(path, host, https=False, gzip=False, no_redirect=False,
     ctx = _ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = _ssl.CERT_NONE
-    if no_redirect:
-        class _NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *a, **k):
-                return None
-        opener = urllib.request.build_opener(
-            _NoRedirect, urllib.request.HTTPSHandler(context=ctx))
-    else:
-        opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=ctx))
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    # Всегда без редиректов: иначе HTTP→HTTPS уводит проверку с origin
+    # на публичный домен (а локально он может резолвиться в 127.0.1.1
+    # и давать 404 от заглушки панели).
+    opener = urllib.request.build_opener(
+        _NoRedirect, urllib.request.HTTPSHandler(context=ctx))
     try:
         with opener.open(req, timeout=10) as resp:
             return resp.status, dict(resp.headers)

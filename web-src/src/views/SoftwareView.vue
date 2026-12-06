@@ -30,6 +30,7 @@ const SW_ICONS: Record<string, string> = {
 const router = useRouter();
 
 const loaded = ref(false);
+const loadError = ref('');
 const catalog = ref<any[]>([]);
 const swMeta = ref<any>({
   updates_count: 0, packages_updates: 0, installed_count: 0, apt_updated: '',
@@ -222,6 +223,7 @@ function swUpdRun(): void {
 
 /* ---------- данные страницы ---------- */
 async function loadSoftware(): Promise<void> {
+  loadError.value = '';
   try {
     const d = await api('/api/software');
     catalog.value = d.catalog || [];
@@ -233,6 +235,7 @@ async function loadSoftware(): Promise<void> {
     };
     loaded.value = true;
   } catch (e) {
+    loadError.value = (e as Error).message || String(e);
     if (!loaded.value) toastErr(e);
   }
 }
@@ -364,6 +367,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div>
+    <div v-if="!loaded" class="empty loading" style="padding:46px 20px">
+      <template v-if="loadError">
+        Не удалось загрузить каталог ПО: {{ loadError }}
+        <button class="btn sm" style="margin-left:8px" @click="loadSoftware()">
+          Повторить</button>
+      </template>
+      <template v-else>Загрузка каталога ПО…</template>
+    </div>
+    <template v-else>
     <div class="toolbar">
       <span class="muted" style="font-size:13px">Установка и удаление служб сервера.
         Операции идут в фоне — прогресс виден под списком.</span>
@@ -546,6 +558,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    </template>
 
     <!-- Установка phpMyAdmin -->
     <AppModal :open="pmaDlgOpen" title="Установка phpMyAdmin" wide @close="pmaDlgOpen = false">

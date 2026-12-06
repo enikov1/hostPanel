@@ -171,7 +171,9 @@ onMounted(load);
 
     <template v-else>
       <div class="toolbar">
-        <button class="btn primary" :disabled="!sites.length" @click="openCreate">
+        <button class="btn primary" :disabled="!sites.length || !status.installed"
+                :title="!status.installed ? 'Сначала установите Pure-FTPd' : ''"
+                @click="openCreate">
           <UiIcon name="plus" :size="15" /> Создать аккаунт</button>
         <button class="btn" :disabled="opening" @click="openPorts">
           <UiIcon name="shield" :size="15" /> Открыть порты FTP</button>

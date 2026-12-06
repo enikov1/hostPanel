@@ -89,6 +89,13 @@ def detect_services():
         result.append({"name": name, "state": state or "unknown",
                        "exists": True, "uptime_sec": uptime_sec,
                        "uptime_h": _human_uptime(uptime_sec), "since": since})
+    # mysql.service на Debian/Ubuntu — алиас mariadb.service: в списке
+    # это выглядело как две одинаковые работающие СУБД.
+    by_name = {r["name"]: r for r in result}
+    maria, mysql = by_name.get("mariadb"), by_name.get("mysql")
+    if maria and mysql and (mysql.get("since") == maria.get("since")
+                            or not mysql.get("since")):
+        result = [r for r in result if r["name"] != "mysql"]
     return result
 
 

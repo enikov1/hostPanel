@@ -239,12 +239,20 @@ function pmaInstalled(domain: string): boolean {
   return !!(a && a.installed);
 }
 
-function pmaSiteDlg(domain: string): void {
+async function pmaSiteDlg(domain: string): Promise<void> {
   const a = pmaOf(domain);
   if (a && a.installed) {  // у неустановленного pma нет url — раньше окно
     pmaViewDomain.value = domain;
     pmaView.value = a;
     pmaViewOpen.value = true;
+    // пароль не отдаётся в общем /api/apps — запрашиваем по явному API
+    try {
+      const acc = await api('/api/apps/access', {
+        method: 'POST', body: { domain } });
+      if (pmaViewOpen.value && pmaViewDomain.value === domain) {
+        pmaView.value = { ...a, ...acc };
+      }
+    } catch (e) { toastErr(e); }
     return;
   }
   pmaInstDomain.value = domain;
@@ -576,7 +584,7 @@ onBeforeUnmount(() => { unmounted = true; });
         <div v-if="pmaView.protected" class="field" style="margin-top:8px">
           <label>Вход в папку (basic auth)</label>
           <CredRow k="логин" :v="String(pmaView.user)" />
-          <CredRow k="пароль" :v="String(pmaView.password)" />
+          <CredRow k="пароль" :v="String(pmaView.password || '—')" />
           <div class="faint" style="font-size:12px">Затем внутри phpMyAdmin — пользователь и пароль MySQL.</div>
         </div>
         <div v-else class="notice warn" style="margin-top:8px">Папка не закрыта паролем — входите сразу пользователем MySQL.</div>

@@ -216,6 +216,10 @@ async function openBell(): Promise<void> {
 /** Куда ведёт уведомление — по ключевым словам текста. */
 function notifLink(n: any): string {
   const t = String(n && n.text || '').toLowerCase();
+  // сертификат самой панели и ошибки certbot/venv — в Настройки → Безопасность
+  if (/https панели|certbot|venv|185\.\d+\.\d+\.\d+/.test(t)) {
+    return '/settings?tab=security';
+  }
   if (/ssl|сертификат|letsencrypt|acme/.test(t)) return '/certificates';
   if (/недоступен|живучест|uptime|инцидент/.test(t)) return '/health';
   if (/баз[аеу]|бд|mysql|mariadb|postgres/.test(t)) return '/databases';
@@ -235,6 +239,12 @@ function notifOpen(n: any): void {
   markNoticeRead(n);
   bellOpen.value = false;
   router.push(to);
+}
+
+/** Длинные ошибки в списке показываем коротко; полный текст — в title. */
+function notifText(n: any): string {
+  const t = String(n && n.text || '').replace(/\s+/g, ' ').trim();
+  return t.length > 180 ? t.slice(0, 180) + '…' : t;
 }
 
 function isNewNotice(n: any): boolean {
@@ -412,11 +422,11 @@ onBeforeUnmount(() => {
               <button v-for="(n, i) in bellList" :key="(n.ts || '') + i"
                       type="button" class="bell-item" :data-idx="i"
                       :class="[n.level || 'info', { unread: isNewNotice(n) }]"
-                      :title="'Открыть: ' + notifLink(n)"
+                      :title="n.text || ('Открыть: ' + notifLink(n))"
                       @click="notifOpen(n)">
                 <span class="be-dot"></span>
                 <span class="be-body">
-                  <span class="be-text">{{ n.text }}</span>
+                  <span class="be-text">{{ notifText(n) }}</span>
                   <span class="be-meta">{{ (n.ts || '').slice(5, 16) }}
                     <span v-if="isNewNotice(n)" class="pill ok be-new">новое</span>
                   </span>
@@ -520,7 +530,8 @@ onBeforeUnmount(() => {
 .bell-item.unread .be-text { font-weight: 600; }
 .be-body { flex: 1; min-width: 0; }
 .be-text {
-  display: block; font-size: 13px; line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  font-size: 13px; line-height: 1.45; overflow: hidden;
   overflow-wrap: anywhere;
 }
 .be-meta {
