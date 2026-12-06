@@ -27,6 +27,7 @@ JAIL = "hostpanel-sites"
 PANEL_JAIL = "hostpanel"
 FILTER_PATH = "/etc/fail2ban/filter.d/hostpanel-sites.conf"
 JAIL_PATH = "/etc/fail2ban/jail.d/hostpanel-sites.local"
+PANEL_JAIL_PATH = "/etc/fail2ban/jail.d/hostpanel.local"
 F2B_LOG = "/var/log/fail2ban.log"
 ACCESS_GLOB = os.path.join(config.REAL_LOGS_DIR, "*.access.log")
 
@@ -201,7 +202,7 @@ def _failregex_lines(s):
     lines = []
     if s.get("trigger_paths"):
         lines.append(
-            r'^(?i:<HOST> \S+ \S+ \[[^\]]+\] "[A-Z]+ [^"]*(?:'
+            r'^(?i:<HOST> \S+ \S+ \[[^\]]*\] "[A-Z]+ [^"]*(?:'
             r'\.env|/\.git|/\.svn|/\.hg|/\.aws|wp-config\.php'
             r'|phpinfo\.php|/vendor/phpunit|eval-stdin\.php|/actuator'
             r'|/swagger|/openapi|/graphql|phpmyadmin|/wp-admin/'
@@ -209,7 +210,7 @@ def _failregex_lines(s):
             r'|/\.htpasswd)[^"]*" (?:400|403|404|405|429) \d+)')
     if s.get("trigger_args"):
         lines.append(
-            r'^(?i:<HOST> \S+ \S+ \[[^\]]+\] "[A-Z]+ [^"]*(?:'
+            r'^(?i:<HOST> \S+ \S+ \[[^\]]*\] "[A-Z]+ [^"]*(?:'
             r'union(?:\s|%20|\+)+select'
             r'|select(?:\s|%20|\+)+[^"]*(?:\s|%20|\+)+from'
             r'|insert(?:\s|%20|\+)+into|drop(?:\s|%20|\+)+table'
@@ -218,14 +219,14 @@ def _failregex_lines(s):
             r')[^"]*" (?:400|403|404|405|429) \d+)')
     if s.get("trigger_ua"):
         lines.append(
-            r'^(?i:<HOST> \S+ \S+ \[[^\]]+\] "[^"]*" (?:403|429) \d+ '
+            r'^(?i:<HOST> \S+ \S+ \[[^\]]*\] "[^"]*" (?:403|429) \d+ '
             r'"[^"]*" "(?:-|[^"]*(?:sqlmap|nikto|nmap|masscan'
             r'|acunetix|nessus|openvas|dirbuster|gobuster|wpscan'
             r'|arachni|w3af|havij|zgrab|curl/|wget/|python-requests'
             r'|scrapy)[^"]*)"$)')
     if not lines:
         # fail2ban не принимает пустой failregex — заглушка «никогда»
-        lines.append(r'^<HOST> \S+ \S+ \[[^\]]+\] "NEVER-MATCH" 999 \d+')
+        lines.append(r'^<HOST> \S+ \S+ \[[^\]]*\] "NEVER-MATCH" 999 \d+')
     return lines
 
 
@@ -236,7 +237,7 @@ def render_filter(s):
     lines = _failregex_lines(s)
     body = "\n            ".join(lines)
     ignore = (
-        r'^(?i:<HOST> \S+ \S+ \[[^\]]+\] "[A-Z]+ [^"]*\.(?:png|jpe?g'
+        r'^(?i:<HOST> \S+ \S+ \[[^\]]*\] "[A-Z]+ [^"]*\.(?:png|jpe?g'
         r'|gif|webp|svg|ico|bmp|css|js|mjs|map|woff2?|ttf|otf|eot'
         r'|mp4|webm|ogg|mp3|wav|pdf) HTTP/[^"]*" (?:403|429) \d+)',
         r'^(?i:.*"[^"]*(?:' + GOOD_BOT_UA + r')[^"]*"$)',
@@ -244,6 +245,7 @@ def render_filter(s):
     ignore_body = "\n              ".join(ignore)
     return (
         "# HostPanel: признаки сканеров и мусорного трафика в access-логах.\n"
+        "# version: 2\n"
         "# Файл управляется панелью (раздел «Автобан»); "
         "ручные правки будут перезаписаны.\n"
         "# 403 на статику и поисковые роботы не считаются.\n"
@@ -355,22 +357,69 @@ def apply(settings):
     return True, ""
 
 
+def ensure_panel_jail():
+    """Jail входа в панель тоже должен читать auth.log, а не journal.
+
+    install.sh пишет [hostpanel] без backend; Ubuntu fail2ban выбирает
+    systemd-journal и игнорирует logpath — защита входа не работала.
+    """
+    if CTX.demo or not have("fail2ban-client"):
+        return
+    if not os.path.exists(PANEL_JAIL_PATH):
+        return
+    try:
+        old = utils.read_text_file(PANEL_JAIL_PATH) or ""
+    except OSError:
+        return
+    if "[hostpanel]" not in old:
+        return
+    if re.search(r"(?m)^\s*backend\s*=\s*polling\s*$", old):
+        return
+    if re.search(r"(?m)^\s*backend\s*=", old):
+        new = re.sub(r"(?m)^\s*backend\s*=.*$", "backend = polling", old)
+    else:
+        new = old.replace("[hostpanel]", "[hostpanel]\nbackend = polling", 1)
+    try:
+        templates.write_text_atomic(PANEL_JAIL_PATH, new)
+        code, out, err = run(["fail2ban-client", "-t"], timeout=30,
+                             as_root=True)
+        if code != 0:
+            raise RuntimeError((err or out or "fail2ban -t").strip())
+        run(["fail2ban-client", "reload"], timeout=60, as_root=True)
+        utils.log("f2b: jail hostpanel переключён на чтение auth.log")
+    except Exception as e:  # noqa: BLE001 — откатываем
+        try:
+            templates.write_text_atomic(PANEL_JAIL_PATH, old)
+        except OSError:
+            pass
+        utils.log("f2b panel jail: %s" % str(e)[:250])
+
+
 def ensure_applied():
     """Старт панели: если конфигов нет или jail не запущен — применяем."""
+    if CTX.demo or not have("fail2ban-client"):
+        return
+    ensure_panel_jail()
     s = get_settings()
-    if not s.get("enabled") or CTX.demo or not have("fail2ban-client"):
+    if not s.get("enabled"):
         return
     try:
         code, _out, _err = _f2b(["status", JAIL])
         files_ok = os.path.exists(FILTER_PATH) and os.path.exists(JAIL_PATH)
         backend_ok = False
+        filter_ok = bool(s.get("filter_conf"))
         if files_ok:
             try:
                 backend_ok = "backend = polling" in (
                     utils.read_text_file(JAIL_PATH) or "")
+                if not filter_ok:
+                    filter_ok = "# version: 2" in (
+                        utils.read_text_file(FILTER_PATH) or "")
             except OSError:
                 backend_ok = False
-        if code == 0 and files_ok and (backend_ok or s.get("jail_conf")):
+                filter_ok = False
+        if code == 0 and files_ok and (backend_ok or s.get("jail_conf")) \
+                and filter_ok:
             return
         okc, message = apply(s)
         if not okc:

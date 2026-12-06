@@ -699,7 +699,7 @@ onBeforeUnmount(() => { if (pcTimer) clearTimeout(pcTimer); });
                 <template v-else>
                   <div class="kv">
                     <b>Адрес</b>
-                    <span class="mono">https://{{ pc.ip || 'IP' }}:{{ pagePort || '7222' }}/</span>
+                    <span class="mono">https://{{ pc.ip || 'IP' }}:{{ pc.tls_port || pagePort || '7222' }}/</span>
                     <b>Сертификат</b>
                     <span class="trunc mono" :title="pc.cert.subject || pc.cert.issuer">
                       {{ pc.cert.subject || '—' }}</span>
@@ -713,7 +713,7 @@ onBeforeUnmount(() => { if (pcTimer) clearTimeout(pcTimer); });
                     <span>
                       <span v-if="pc.certbot.ok" class="pill ok">v{{ pc.certbot.version }}</span>
                       <span v-else class="pill warn">будет установлен 5.4+</span>
-                      <span class="faint" style="margin-left:6px">системный:
+                      <span class="faint" style="margin-left:6px">&nbsp;системный:
                         {{ pc.certbot.system_version || 'нет' }}</span>
                     </span>
                     <b>Автопродление</b>

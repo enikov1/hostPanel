@@ -302,6 +302,7 @@ EOF
 [hostpanel]
 enabled = true
 filter = hostpanel
+backend = polling
 logpath = /var/log/hostpanel/auth.log
 port = $PANEL_TLS_PORT
 maxretry = 8

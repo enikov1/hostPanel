@@ -76,6 +76,24 @@ def vhost_path():
     return "/etc/nginx/conf.d/hostpanel-acme.conf"
 
 
+def panel_tls_port():
+    """Внешний HTTPS-порт панели: env, затем listen из admin-конфига."""
+    env = os.environ.get("PANEL_TLS_PORT", "").strip()
+    if env.isdigit():
+        return int(env)
+    try:
+        text = utils.read_text_file(
+            "/etc/nginx/sites-available/hostpanel-admin.conf") or ""
+    except OSError:
+        return 7222
+    for m in re.finditer(
+            r"(?m)^\s*listen\s+(?:\[[^\]]+\]:)?(\d+)\s+ssl", text):
+        port = int(m.group(1))
+        if port != 443:
+            return port
+    return 7222
+
+
 def name():
     return "hostpanel-ip"
 
@@ -713,6 +731,7 @@ def status():
     return {
         "ok": True,
         "ip": ip,
+        "tls_port": panel_tls_port(),
         "cert": info,
         "cert_path": cp["cert"],
         "backup": os.path.exists(cp["bak_cert"]),
