@@ -20,24 +20,41 @@ let probeBusy = false;
 let started = false;
 let waiters: Array<() => void> = [];
 
+/* После рестарта панели возможен флаппинг: probe уже видит 200, а ещё
+   не завершившиеся GET-запросы падают с 502. Несколько секунд после
+   восстановления не считаем такие ошибки новым обрывом и не показываем
+   повторные «связь восстановлена». */
+const RESTORE_GRACE_MS = 3000;
+const MIN_DOWNTIME_TOAST_MS = 2000;
+const RESTORE_TOAST_GAP_MS = 15000;
+let ignoreErrorsUntil = 0;
+let lastRestoreToast = 0;
+
 function stopProbe(): void {
   if (timer) { clearInterval(timer); timer = null; }
 }
 
 function restore(): void {
   if (!netState.down) return;
+  const downFor = Date.now() - netState.since;
   netState.down = false;
   netState.attempts = 0;
   netState.checking = false;
   netState.offline = false;
   netState.lastError = '';
   stopProbe();
+  ignoreErrorsUntil = Date.now() + RESTORE_GRACE_MS;
   const list = waiters;
   waiters = [];
   for (const fn of list) {
     try { fn(); } catch (e) { /* noop */ }
   }
-  toast('Связь с панелью восстановлена');
+  const now = Date.now();
+  if (downFor >= MIN_DOWNTIME_TOAST_MS &&
+      now - lastRestoreToast >= RESTORE_TOAST_GAP_MS) {
+    lastRestoreToast = now;
+    toast('Связь с панелью восстановлена');
+  }
   window.dispatchEvent(new Event('hp-network-restored'));
 }
 
@@ -71,6 +88,7 @@ function startProbe(): void {
 /** Вызывается API-клиентом при сетевой ошибке или 502/503/504. */
 export function reportNetworkError(err?: unknown): void {
   netState.lastError = err instanceof Error ? err.message : String(err || '');
+  if (Date.now() < ignoreErrorsUntil) return;  // хвост запросов после рестарта
   if (!netState.down) {
     netState.down = true;
     netState.since = Date.now();
