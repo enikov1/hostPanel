@@ -28,7 +28,7 @@ const subtitle = computed(() => {
 const logTail = computed(() => (backupTask.log || []).slice(-5));
 const pct = computed(() => Math.max(0, Math.min(100, Number(backupTask.progress) || 0)));
 
-onMounted(() => { void refreshBackupTask(); });
+onMounted(() => { void refreshBackupTask(true, false); });
 </script>
 
 <template>
