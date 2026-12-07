@@ -118,6 +118,8 @@ def upgradable():
 TASK_NAMES = {
     "pma-install": "Установка phpMyAdmin",
     "pma-remove": "Удаление phpMyAdmin",
+    "webmail-install": "Установка веб-почты",
+    "webmail-remove": "Удаление веб-почты",
     "software-install": "Установка ПО из каталога",
     "software-remove": "Удаление ПО",
     "install-php-module": "Установка PHP-модуля",

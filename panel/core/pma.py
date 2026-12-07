@@ -204,6 +204,12 @@ def _write_protection(site, password):
     режимы тоже), поэтому htpasswd нужен всегда. Для apache дополнительно
     пишем .htaccess — на случай прямого обращения к Apache.
     """
+    # фоновая задача могла держать устаревшую ссылку на site: для
+    # генерации конфига берём актуальный объект из хранилища
+    for s in CTX.store.data.get("sites", []):
+        if s.get("id") == site.get("id"):
+            site = s
+            break
     h = _htpasswd_hash(password)
     if not h:
         return "openssl и htpasswd недоступны — не удалось создать пароль"
@@ -308,10 +314,12 @@ def install(site_domain, protect=True, password=""):
             # apps.pma должен существовать ДО генерации конфига nginx:
             # иначе location /pma/ (и basic-auth) не попадёт в vhost,
             # а phpMyAdmin останется открыт через общий PHP-локейшн.
-            _pma_state(site["domain"], {
+            live = _pma_state(site["domain"], {
                 "protected": bool(protect), "user": "pma",
                 "password": pw, "version": PMA_VERSION,
                 "config_v": 3, "ts": utils.now_str()})
+            if live:
+                site = live
             if protect:
                 prot_err = _write_protection(site, pw)
                 if prot_err:
@@ -383,8 +391,8 @@ def _pma_state(domain, info=None, remove=False):
             else:
                 apps["pma"] = info
             CTX.store.save()
-            return True
-    return False
+            return site
+    return None
 
 
 def _ensure_php_modules(site):

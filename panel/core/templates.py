@@ -93,6 +93,22 @@ PMA_OPEN_LOC = """    # --- HostPanel: phpMyAdmin ---
     }}
 """
 
+WEBMAIL_LOC = """    # --- HostPanel: веб-почта ---
+    location ^~ /webmail/ {{
+        alias {webmail_dir}/;
+        index index.php;
+        location ~ ^/webmail/(?:data|_data_|config|temp|logs|db|installer|SQL)/ {{
+            deny all;
+        }}
+        location ~ \\.php$ {{
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $request_filename;
+            fastcgi_param SCRIPT_NAME $uri;
+            fastcgi_pass unix:/run/php/php{php}-fpm{pool_suffix}.sock;
+        }}
+    }}
+"""
+
 NGINX_PROXY_LOC = """    location / {{
         proxy_pass http://127.0.0.1:{port};
         proxy_http_version 1.1;
@@ -437,6 +453,14 @@ def _write_site_configs_impl(site, old_domain=None):
                 extra = PMA_OPEN_LOC.format(
                     pma_dir=pma_dir,
                     php=site["php"], pool_suffix=_pool_suffix(site)) + extra
+        # веб-почта: отдельный location, чтобы data/config не отдавались
+        # напрямую и фронт-контроллер движка не перехватывал /webmail/
+        webmail_app = (site.get("apps") or {}).get("webmail")
+        if webmail_app and site.get("php") and site["webserver"] in (
+                "nginx", "apache", "nginx+apache"):
+            extra = WEBMAIL_LOC.format(
+                webmail_dir=os.path.join(docroot, "webmail"),
+                php=site["php"], pool_suffix=_pool_suffix(site)) + extra
         # --- сниппеты из «библиотеки» сайта ---
         snip = site.get("snippets") or {}
         snippet_blocks = []

@@ -74,6 +74,84 @@ function mailInstallAll(): void {
     });
 }
 
+/* ---------- веб-почта ---------- */
+const wm = ref<any>({ clients: [], sites: [], apps: [] });
+const wmClient = ref('snappymail');
+const wmSite = ref('');
+const wmBusy = ref(false);
+const wmStep = ref('');
+const wmAccessOpen = ref(false);
+const wmAccessData = ref<any>({});
+const wmAccessErr = ref('');
+
+async function wmLoad(): Promise<void> {
+  try {
+    const d = await api('/api/webmail');
+    wm.value = d;
+    const free = (d.sites || []).filter((s: any) => !s.installed);
+    if (!free.some((s: any) => s.domain === wmSite.value)) {
+      wmSite.value = free.length ? free[0].domain : '';
+    }
+    if (!(d.clients || []).some((c: any) => c.id === wmClient.value)) {
+      wmClient.value = (d.clients || [])[0]?.id || 'snappymail';
+    }
+  } catch (e) { /* страница почты важнее */ }
+}
+
+async function wmInstall(): Promise<void> {
+  if (wmBusy.value || !wmSite.value) return;
+  const c = (wm.value.clients || []).find((x: any) => x.id === wmClient.value);
+  confirmDlg('Установить веб-почту',
+    'Установить ' + (c?.name || wmClient.value) + ' в сайт ' + wmSite.value +
+    '? Клиент будет доступен по адресу /webmail/.',
+    async () => {
+      wmBusy.value = true;
+      wmStep.value = 'Запускаю установку…';
+      try {
+        const r = await api('/api/webmail/install', { method: 'POST',
+          body: { site: wmSite.value, client: wmClient.value } });
+        toast(r.message);
+        for (let i = 0; i < 180; i++) {
+          await new Promise((r2) => setTimeout(r2, 2000));
+          if (unmounted) return;
+          try {
+            const t = await api('/api/packages/task');
+            wmStep.value = t.running ? 'Устанавливаю (журнал — в «Пакетах»)' : 'Проверяю…';
+            if (!t.running) break;
+          } catch (e2) { /* тихо */ }
+        }
+        await wmLoad();
+        if ((wm.value.apps || []).length) toast('Веб-почта установлена');
+        else toast('Установка не завершилась — смотрите журнал задач', 'err');
+      } catch (e) { toastErr(e); }
+      wmBusy.value = false;
+      wmStep.value = '';
+    });
+}
+
+function wmRemove(row: any): void {
+  confirmDlg('Удалить веб-почту',
+    'Удалить ' + (row.client_name || 'веб-почту') + ' из ' + row.domain +
+    '? Письма в ящиках не пострадают.',
+    async () => {
+      try {
+        const r = await api('/api/webmail/remove', { method: 'POST',
+          body: { site: row.domain } });
+        toast(r.message);
+        await wmLoad();
+      } catch (e) { toastErr(e); }
+    });
+}
+
+async function wmAccessDlg(row: any): Promise<void> {
+  wmAccessErr.value = '';
+  wmAccessData.value = {};
+  wmAccessOpen.value = true;
+  try { wmAccessData.value = await api('/api/webmail/access', {
+    method: 'POST', body: { site: row.domain } }); }
+  catch (e: any) { wmAccessErr.value = (e && e.message) || String(e); }
+}
+
 /* ---------- домены ---------- */
 const domDlgOpen = ref(false);
 const domName = ref('');
@@ -353,7 +431,7 @@ function aliasDel(row: any): void {
     });
 }
 
-onMounted(() => { load(); queueLoad(); });
+onMounted(() => { load(); queueLoad(); wmLoad(); });
 onBeforeUnmount(() => { unmounted = true; });
 </script>
 
@@ -386,6 +464,56 @@ onBeforeUnmount(() => { unmounted = true; });
           SMTP: порт 25 и 587 (авторизация) · IMAP: 143/993 · POP3: 110/995.
           Для приёма внешней почты добавьте у регистратора MX-запись домена на этот сервер
           (A-запись: {{ (st.server_ips || []).join(', ') || 'IP сервера' }}).</div>
+      </div>
+
+      <!-- веб-почта: выбор бесплатного клиента -->
+      <div v-if="st.postfix_installed && st.dovecot_installed" class="card" style="margin-top:12px;padding:14px">
+        <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
+          <b>Веб-почта</b>
+          <span class="pill" :class="(wm.apps || []).length ? 'ok' : ''">{{ (wm.apps || []).length ? 'установлена' : 'не установлена' }}</span>
+          <span class="spacer"></span>
+          <span class="faint" style="font-size:11.5px">бесплатные клиенты с открытым кодом</span>
+        </div>
+
+        <div v-if="wmBusy" class="notice info" style="margin-top:10px;display:flex;align-items:center;gap:10px">
+          <span class="spinner"></span><span>{{ wmStep || 'Устанавливаю веб-почту…' }} Страницу можно не закрывать.</span>
+        </div>
+
+        <template v-if="(wm.apps || []).length">
+          <div v-for="w in wm.apps" :key="w.domain" class="row" style="align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <b>{{ w.client_name }}</b>
+            <span class="muted">{{ w.version }}</span>
+            <a :href="w.url" target="_blank" rel="noopener" class="mono">{{ w.url }}</a>
+            <span class="spacer"></span>
+            <button v-if="w.client === 'snappymail'" class="btn sm" @click="wmAccessDlg(w)">Доступы</button>
+            <button class="btn sm danger" @click="wmRemove(w)">Удалить</button>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="min-width:220px">
+              <label>Клиент</label>
+              <UiSelect v-model="wmClient"
+                        :options="(wm.clients || []).map((c: any) => ({ value: c.id, label: c.name + ' ' + c.version }))" />
+            </div>
+            <div class="field" style="min-width:240px">
+              <label>Сайт (с PHP)</label>
+              <UiSelect v-model="wmSite"
+                        :options="(wm.sites || []).filter((s: any) => !s.installed)
+                          .map((s: any) => ({ value: s.domain, label: s.domain + ' · PHP ' + s.php }))" />
+            </div>
+            <button class="btn primary" :disabled="wmBusy || !wmSite" @click="wmInstall()">
+              <UiIcon name="down" :size="15" /> Установить</button>
+          </div>
+          <div class="faint" style="margin-top:8px;font-size:12px">
+            {{ (wm.clients || []).find((c: any) => c.id === wmClient)?.description }}
+            Адрес после установки: <span class="mono">https://{{ wmSite || 'сайт' }}/webmail/</span>
+          </div>
+          <div v-if="!(wm.sites || []).length" class="notice warn" style="margin-top:10px">
+            Нет PHP-сайтов. Создайте сайт с PHP в разделе «Сайты».
+          </div>
+        </template>
       </div>
 
       <template v-if="!st.postfix_installed || !st.dovecot_installed">
@@ -557,6 +685,36 @@ onBeforeUnmount(() => { unmounted = true; });
       <template #footer>
         <button class="btn primary" @click="mailDomainAdd()">Добавить</button>
         <button class="btn" @click="domDlgOpen = false">Отмена</button>
+      </template>
+    </AppModal>
+
+    <!-- доступы веб-почты -->
+    <AppModal :open="wmAccessOpen" title="Доступы веб-почты" @close="wmAccessOpen = false">
+      <div v-if="wmAccessErr" class="notice err">{{ wmAccessErr }}</div>
+      <template v-else-if="wmAccessData.url">
+        <div class="field">
+          <label>Адрес веб-почты</label>
+          <input type="text" readonly :value="wmAccessData.url">
+        </div>
+        <div v-if="wmAccessData.admin_url" class="field">
+          <label>Админка клиента</label>
+          <input type="text" readonly :value="wmAccessData.admin_url">
+        </div>
+        <div v-if="wmAccessData.password" class="field">
+          <label>Логин администратора</label>
+          <input type="text" readonly :value="wmAccessData.user">
+        </div>
+        <div v-if="wmAccessData.password" class="field">
+          <label>Пароль администратора</label>
+          <input type="text" readonly :value="wmAccessData.password">
+        </div>
+        <div v-else class="notice info">Roundcube не требует отдельного
+          администратора: вход выполняется почтовым ящиком.</div>
+        <div class="notice info">Пользователи входят своим адресом почты и
+          паролем ящика. Настройки IMAP/SMTP уже прописаны панелью.</div>
+      </template>
+      <template #footer>
+        <button class="btn" @click="wmAccessOpen = false">Закрыть</button>
       </template>
     </AppModal>
 
