@@ -430,14 +430,12 @@ def install(site_domain, client):
     return _run_bg("webmail-install", job)
 
 
-def cleanup_site(site, remove_data=True):
-    """Синхронная уборка при удалении сайта: папка клиента и его БД."""
+def cleanup_site(site, remove_files=False):
+    """Уборка при удалении сайта: БД/пользователь всегда, файлы по флагу."""
     errors = []
-    if not remove_data:
-        return errors
     info = (site.get("apps") or {}).get("webmail") or {}
     target = _target(site)
-    if target is not None:
+    if remove_files and target is not None:
         try:
             shutil.rmtree(target, ignore_errors=True)
         except OSError as e:
