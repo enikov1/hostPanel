@@ -124,3 +124,17 @@ def cld_install(handler, body, sid):
     CTX.store.log_action("движок Omro: установка запущена для %s "
                          "(база %s)" % (domain, db_name))
     return ok(message=msg, admin_token=admin_token)
+
+
+@post("/api/site/:sid/cld/remove")
+def cld_remove(handler, body, sid):
+    """Удаление Omro: службы, cron, БД и файлы движка."""
+    site, e = _site(handler, sid)
+    if e:
+        return e
+    okc, msg = cld_mod.remove(site["domain"])
+    if not okc:
+        return err(msg)
+    CTX.store.log_action("движок Omro: удаление запущено для %s"
+                         % site["domain"])
+    return ok(message=msg)

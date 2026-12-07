@@ -120,6 +120,7 @@ TASK_NAMES = {
     "pma-remove": "Удаление phpMyAdmin",
     "webmail-install": "Установка веб-почты",
     "webmail-remove": "Удаление веб-почты",
+    "engine-remove": "Удаление движка",
     "software-install": "Установка ПО из каталога",
     "software-remove": "Удаление ПО",
     "install-php-module": "Установка PHP-модуля",
@@ -134,6 +135,41 @@ def _task_title(kind):
     return TASK_NAMES.get(kind, kind)
 
 
+def _persist_history(kind, started, finished, ok, error, log_tail):
+    """История задач переживает перезапуск панели."""
+    if not CTX.store:
+        return
+    try:
+        with STATE_LOCK:
+            data = CTX.store.data
+            hist = data.setdefault("task_history", [])
+            hist.insert(0, {
+                "kind": kind, "started": started, "finished": finished,
+                "ok": bool(ok), "error": (error or "")[:200],
+                "log_tail": list(log_tail or [])[-8:]})
+            del hist[30:]
+            data.pop("task_active", None)
+            CTX.store.save()
+    except Exception as e:  # noqa: BLE001
+        utils.log("task history: %s" % e)
+
+
+def recover_interrupted():
+    """Старт панели: незавершённая задача больше не «выполняется»."""
+    if not CTX.store:
+        return
+    active = CTX.store.data.get("task_active")
+    if not isinstance(active, dict):
+        return
+    kind = str(active.get("kind") or "")
+    started = str(active.get("started") or "")
+    _persist_history(kind, started, utils.now_str(), False,
+                     "панель перезапущена до завершения задачи", [])
+    CTX.store.notify("Задача «%s» прервана перезапуском панели"
+                     % (_task_title(kind) or kind), "warn")
+    utils.log("Прервана задача %s (панель перезапущена)" % kind)
+
+
 def _worker():
     """Единственный исполнитель задач: берёт из очереди по одной."""
     while True:
@@ -144,6 +180,13 @@ def _worker():
             TASKS.update({"running": True, "kind": kind, "log": [],
                           "started": utils.now_str()})
             TASKS["queued"] = [k for k, _f in _QUEUE]
+        try:
+            with STATE_LOCK:
+                CTX.store.data["task_active"] = {
+                    "kind": kind, "started": TASKS["started"]}
+                CTX.store.save()
+        except Exception as e:  # noqa: BLE001
+            utils.log("task active: %s" % e)
         error = ""
         try:
             fn()
@@ -156,12 +199,16 @@ def _worker():
         finally:
             with _COND:
                 TASKS["running"] = False
+                started = TASKS.get("started", "")
+                finished = utils.now_str()
+                tail = (TASKS.get("log") or [])[-5:]
                 TASK_HISTORY.insert(0, {
-                    "kind": kind, "started": TASKS.get("started", ""),
-                    "finished": utils.now_str(),
+                    "kind": kind, "started": started,
+                    "finished": finished,
                     "ok": not error, "error": error[:200],
-                    "log_tail": (TASKS.get("log") or [])[-5:]})
+                    "log_tail": tail})
                 del TASK_HISTORY[20:]
+            _persist_history(kind, started, finished, not error, error, tail)
 
 
 def _run_bg(kind, fn):
@@ -197,7 +244,11 @@ def _run_bg(kind, fn):
 def task_status():
     with TASKS_LOCK:
         d = dict(TASKS)
-        d["history"] = list(TASK_HISTORY)
+        # после перезапуска панели память пуста — отдаём историю из state
+        persisted = (CTX.store.data.get("task_history")
+                     if CTX.store else None)
+        d["history"] = list(TASK_HISTORY) if TASK_HISTORY else \
+            list(persisted or [])
         return d
 
 

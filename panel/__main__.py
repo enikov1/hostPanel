@@ -151,6 +151,11 @@ def main():
         home = args.home or config.DEFAULT_HOME
     store = Store(home, demo)
     set_context(demo, home, store)
+    try:
+        from .core import packages as _packages
+        _packages.recover_interrupted()
+    except Exception as e:  # noqa: BLE001
+        utils.log("recover interrupted tasks: %s" % e)
 
     # Автобан сайтов: если включён, перезаписываем конфиги fail2ban и
     # перезагружаем его (могли появиться новые логи сайтов).

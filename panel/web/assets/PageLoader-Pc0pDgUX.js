@@ -1,1 +1,0 @@
-import{d as t,A as o,c as n,f as a,t as r,E as p}from"./index-CWQ6U2cd.js";const c={class:"page-loader"},d=t({__name:"PageLoader",props:{text:{default:"Загрузка…"}},setup(s){return(l,e)=>(o(),n("div",c,[e[0]||(e[0]=a("span",{class:"spinner"},null,-1)),a("span",null,r(s.text),1)]))}}),i=p(d,[["__scopeId","data-v-eb37d5c8"]]);export{i as P};

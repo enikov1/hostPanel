@@ -120,6 +120,25 @@ function closeInstall(): void {
   installEngine.value = '';
 }
 
+function removeOmro(): void {
+  confirmDlg('Удалить Omro',
+    'Будут удалены файлы движка, база данных, очередь и задания cron. ' +
+    'Сайт останется пустым. Продолжить?',
+    async () => {
+      try {
+        const r = await api('/api/site/' + siteId.value + '/cld/remove',
+          { method: 'POST', body: {} });
+        toast(r.message);
+        for (let i = 0; i < 120; i++) {
+          await new Promise((r2) => setTimeout(r2, 1500));
+          const t = await api('/api/packages/task').catch(() => null);
+          if (!t || !t.running) break;
+        }
+        await load();
+      } catch (e) { toastErr(e); }
+    });
+}
+
 function onDleFile(ev: Event): void {
   const f = (ev.target as HTMLInputElement).files?.[0];
   dleFile.value = f || null;
@@ -264,6 +283,10 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); });
             <button v-if="id === 'omro' && installed['omro']" class="btn sm"
                     @click="omroAccessOpen = true">
               <UiIcon name="lock" :size="13" /> Доступы</button>
+            <button v-if="id === 'omro' && installed['omro']"
+                    class="btn sm icon danger" title="Удалить Omro"
+                    @click="removeOmro()">
+              <UiIcon name="trash" :size="13" /></button>
           </div>
         </div>
       </div>

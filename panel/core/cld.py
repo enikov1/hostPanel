@@ -26,6 +26,7 @@ import urllib.request
 
 from .. import config, utils
 from ..context import CTX, STATE_LOCK, run
+from . import db as db_mod
 
 CLD_INSTALL_URL = "https://raw.githubusercontent.com/enikov1/cld/main/install.sh"
 CLD_INSTALL_HOST = "raw.githubusercontent.com"
@@ -361,6 +362,72 @@ def _worker(site, db_name, db_user, db_password, admin_token):
         with LOCK:
             TASK["running"] = False
             TASK["done"] = True
+
+
+def remove(site_domain):
+    """Удаляет Omro с сайта: службы, cron, БД и файлы движка."""
+    site = next((s for s in CTX.store.data.get("sites", [])
+                 if s.get("domain") == site_domain), None)
+    if not site:
+        return False, "сайт не найден"
+    if not site.get("engine_cld"):
+        return False, "Omro на этом сайте не установлен"
+    from .packages import _run_bg, _task_log as plog
+
+    if CTX.demo:
+        def demo_job():
+            plog("демо: Omro удалён")
+        return _run_bg("engine-remove", demo_job)
+
+    def job():
+        cld = site.get("cld") or {}
+        suffix = re.sub(r"[^a-z0-9]+", "_",
+                        site["domain"].lower()).strip("_")
+        unit = "omro-queue-" + suffix
+        plog("останавливаю очередь %s…" % unit)
+        run(["systemctl", "disable", "--now", unit],
+            as_root=True, timeout=60)
+        for path in ("/etc/systemd/system/%s.service" % unit,
+                     "/etc/cron.d/omro-scheduler-%s" % suffix):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        run(["systemctl", "daemon-reload"], as_root=True, timeout=30)
+        if cld.get("db_name"):
+            plog("удаляю базу %s…" % cld["db_name"])
+            db_mod.delete(cld["db_name"], "mysql")
+        if cld.get("db_user"):
+            run(["mysql", "-e", "DROP USER IF EXISTS '%s'@'localhost';"
+                 % cld["db_user"]], as_root=True, timeout=30)
+        docroot = os.path.realpath(site_docroot_abs(site))
+        root = os.path.realpath(CTX.www_root)
+        if docroot == root or not docroot.startswith(root + os.sep):
+            raise RuntimeError("папка сайта вне /var/www")
+        plog("очищаю файлы сайта…")
+        shutil.rmtree(docroot, ignore_errors=True)
+        os.makedirs(docroot, exist_ok=True)
+        index = os.path.join(docroot, "index.html")
+        with open(index, "w", encoding="utf-8") as f:
+            f.write("<!doctype html><title>%s</title><h1>Сайт пуст</h1>"
+                    % site["domain"])
+        run(["chown", "-R", "www-data:www-data", docroot],
+            as_root=True, timeout=120)
+        with STATE_LOCK:
+            fresh = CTX.store.find_site(site["id"])
+            if fresh:
+                fresh["engine_cld"] = False
+                fresh.pop("cld", None)
+                CTX.store.save()
+        live = CTX.store.find_site(site["id"])
+        if live:
+            from . import templates
+            templates.write_site_configs(live)
+            run(["systemctl", "reload", "nginx"], as_root=True, timeout=30)
+        _log("Omro удалён")
+        CTX.store.notify("Omro удалён с %s" % site_domain, "info")
+
+    return _run_bg("engine-remove", job)
 
 
 def site_docroot_abs(site):
