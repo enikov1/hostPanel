@@ -6,6 +6,7 @@
 по желанию закрывает папку basic-auth в nginx (пароль хранится
 в состоянии панели, доступы видны администратору).
 """
+import hashlib
 import os
 import secrets
 import shutil
@@ -22,6 +23,8 @@ PMA_URL = ("https://files.phpmyadmin.net/phpMyAdmin/%s/"
            % (PMA_VERSION, PMA_VERSION))
 # минимальный размер архива, МБ — защита от битой загрузки
 PMA_MIN_SIZE = 5 * 1024 * 1024
+# SHA256 официального phpMyAdmin-5.2.2-all-languages.tar.gz
+PMA_SHA256 = "8551c8bf3b166f232d5cf64bac877472e9d0cb8f2fe1858fab24f975e7d765b6"
 
 BLOWFISH_CHARS = string.ascii_letters + string.digits
 
@@ -157,14 +160,24 @@ def access(domain):
 def _download(dest):
     _task_log("загрузка phpMyAdmin %s…" % PMA_VERSION)
     import urllib.request
+    digest = hashlib.sha256()
     try:
         with urllib.request.urlopen(PMA_URL, timeout=120) as r, \
                 open(dest, "wb") as f:
-            shutil.copyfileobj(r, f)
+            while True:
+                chunk = r.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                f.write(chunk)
     except Exception as e:  # noqa: BLE001
         return "не удалось скачать архив: %s" % e
     if os.path.getsize(dest) < PMA_MIN_SIZE:
+        os.remove(dest)
         return "архив загрузился не полностью — попробуйте ещё раз"
+    if digest.hexdigest().lower() != PMA_SHA256:
+        os.remove(dest)
+        return "контрольная сумма phpMyAdmin не совпала — архив отклонён"
     return ""
 
 
@@ -361,6 +374,22 @@ def install(site_domain, protect=True, password=""):
             shutil.rmtree(tmp, ignore_errors=True)
 
     return _run_bg("pma-install", job)
+
+
+def cleanup_site(site, remove_files=True):
+    """Убирает следы phpMyAdmin при удалении сайта (без фоновой задачи)."""
+    errors = []
+    try:
+        os.remove(_htpasswd_path(site))
+    except OSError:
+        pass
+    if remove_files:
+        try:
+            shutil.rmtree(os.path.join(_docroot(site), "pma"),
+                          ignore_errors=True)
+        except OSError:
+            pass
+    return errors
 
 
 def _apps(site):

@@ -238,5 +238,15 @@ async function stFpmReco(): Promise<void> {
         <UiIcon name="zap" :size="14" /> Подобрать под сервер</button>
       <span class="faint" style="font-size:11.5px">{{ siteState.fpmReco }}</span>
     </div>
+
+    <div class="g-title">Изоляция сайта</div>
+    <UiCheckbox v-model="siteState.f_isolation">
+      Ограничить PHP папкой сайта (open_basedir)
+    </UiCheckbox>
+    <div class="faint" style="font-size:11.5px;margin-top:4px">
+      PHP не сможет читать файлы соседних сайтов в /var/www. Включайте,
+      если сайту не нужны общие файлы вне его папки; после сохранения
+      пул PHP-FPM перезапустится.
+    </div>
   </div>
 </template>

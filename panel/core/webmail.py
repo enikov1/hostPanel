@@ -9,6 +9,7 @@
 отдельный location, который закрывает data/config/temp от прямого
 доступа. Управление — только через API панели (CLI не нужен).
 """
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ CLIENTS = {
         "php_min": (8, 2),
         "url": ("https://github.com/the-djmaze/snappymail/releases/"
                 "download/v3.2.1/snappymail-3.2.1.tar.gz"),
+        "sha256": "3f950278226979fb72cc01844cd98a264e7ec60f72c8c88969533bd60a2c76ee",
         "description": "Лёгкий веб-клиент без базы данных. IMAP/SMTP, "
                        "тёмная тема, русский язык.",
         "modules": ("mbstring", "openssl", "zip"),
@@ -41,6 +43,7 @@ CLIENTS = {
         "php_min": (8, 1),
         "url": ("https://github.com/roundcube/roundcubemail/releases/"
                 "download/1.7.7/roundcubemail-1.7.7-complete.tar.gz"),
+        "sha256": "cc9358a27cda7b3e62c4b6758897bc0f132fe58420d02b2e842be7e10a1dd3fb",
         "description": "Классический веб-клиент с адресной книгой, "
                        "календарём и плагинами.",
         "modules": ("intl", "mbstring", "pdo_mysql", "gd", "zip"),
@@ -134,17 +137,24 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download(url, dest):
+def _download(url, dest, sha256=""):
+    # архив всегда кладём во временную папку установщика
+    dest_path = Path(dest).resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
+    if not dest_path.is_relative_to(tmp_root) or \
+            dest_path.name != "webmail.tar.gz":
+        raise RuntimeError("некорректный путь архива")
     _safe_url(url)
     opener = urllib.request.build_opener(
         _SafeRedirect(), urllib.request.HTTPSHandler())
     req = urllib.request.Request(
         url, headers={"User-Agent": "HostPanel/" + config.VERSION})
+    digest = hashlib.sha256()
+    total = 0
     with opener.open(req, timeout=180) as resp:
         if resp.status != 200:
             raise RuntimeError("загрузка вернула код %s" % resp.status)
-        total = 0
-        with open(dest, "wb") as f:
+        with open(dest_path, "wb") as f:
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
@@ -152,9 +162,12 @@ def _download(url, dest):
                 total += len(chunk)
                 if total > _MAX_DOWNLOAD:
                     raise RuntimeError("архив слишком большой")
+                digest.update(chunk)
                 f.write(chunk)
     if not total:
         raise RuntimeError("получен пустой архив")
+    if sha256 and digest.hexdigest().lower() != sha256.lower():
+        raise RuntimeError("контрольная сумма архива не совпала")
 
 
 def _extract(archive, dest):
@@ -370,7 +383,8 @@ def install(site_domain, client):
             _task_log("скачиваю %s %s…" % (CLIENTS[client]["name"],
                                            CLIENTS[client]["version"]))
             archive = os.path.join(tmp, "webmail.tar.gz")
-            _download(CLIENTS[client]["url"], archive)
+            _download(CLIENTS[client]["url"], archive,
+                      CLIENTS[client].get("sha256", ""))
             extract = os.path.join(tmp, "unpack")
             os.makedirs(extract)
             _extract(archive, extract)
@@ -414,6 +428,31 @@ def install(site_domain, client):
             shutil.rmtree(tmp, ignore_errors=True)
 
     return _run_bg("webmail-install", job)
+
+
+def cleanup_site(site, remove_data=True):
+    """Синхронная уборка при удалении сайта: папка клиента и его БД."""
+    errors = []
+    if not remove_data:
+        return errors
+    info = (site.get("apps") or {}).get("webmail") or {}
+    target = _target(site)
+    if target is not None:
+        try:
+            shutil.rmtree(target, ignore_errors=True)
+        except OSError as e:
+            errors.append("webmail: %s" % e)
+    if info.get("db_name"):
+        okc, err = db_mod.delete(info["db_name"], "mysql")
+        if not okc:
+            errors.append("webmail DB: %s" % err)
+    if info.get("db_user"):
+        code, _out, err = run(
+            ["mysql", "-e", "DROP USER IF EXISTS '%s'@'localhost';"
+             % info["db_user"]], as_root=True, timeout=30)
+        if code != 0:
+            errors.append("webmail DB user: %s" % (err or "ошибка")[:120])
+    return errors
 
 
 def remove(site_domain):

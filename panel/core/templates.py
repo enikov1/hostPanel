@@ -160,6 +160,7 @@ pm.min_spare_servers = {min_spare}
 pm.max_spare_servers = {max_spare}
 php_admin_value[error_log] = {logs_dir}/{domain}.php-error.log
 php_admin_flag[log_errors] = on
+{open_basedir}
 """
 
 # --- профили производительности сайта (галочки в карточке сайта) -----------
@@ -674,10 +675,21 @@ def _write_site_configs_impl(site, old_domain=None):
     old_fpm = None
     if site.get("php") and site.get("fpm") and \
             site["webserver"] in ("nginx", "nginx+apache", "apache"):
+        open_basedir = ""
+        if site.get("isolation"):
+            # opt-in изоляция: PHP видит только свой сайт и системные
+            # каталоги, без соседних сайтов в /var/www. Omro держит
+            # vendor/storage выше public, поэтому берём корень сайта.
+            ob_root = os.path.dirname(docroot) \
+                if site.get("engine_cld") else docroot
+            open_basedir = ("php_admin_value[open_basedir] = %s:/tmp:"
+                            "/var/lib/php/sessions:/usr/share/php:"
+                            "/usr/share/phpmyadmin:/etc/ssl/certs:"
+                            "/usr/share/zoneinfo" % ob_root)
         pool = FPM_POOL_TPL.format(
             domain=domain, pool=pool_name(domain), php=site["php"],
             pool_suffix=_pool_suffix(site), logs_dir=logs_dir,
-            **site["fpm"])
+            open_basedir=open_basedir, **site["fpm"])
         fp = fpm_conf_path(site)
         old_fpm = read_conf(fp)
         write_text_atomic(fp, pool)

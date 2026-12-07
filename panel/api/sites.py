@@ -915,6 +915,8 @@ def update_site(handler, body):
         site["redirects"] = redirects
     if "hotlink" in body:
         site["hotlink"] = bool(body["hotlink"])
+    if "isolation" in body:
+        site["isolation"] = bool(body["isolation"])
     if "cdn" in body:
         cdn = str(body.get("cdn") or "").strip().lower()
         if cdn not in ("", "cloudflare"):
@@ -1154,6 +1156,13 @@ def delete_site(handler, body):
 def _remove_site(site, delete_files):
     """Удаляет сайт; возвращает список того, что удалить не удалось."""
     errors = []
+    # приложения сайта: их БД/пароли не должны переживать сам сайт
+    try:
+        from ..core import webmail as webmail_mod, pma as pma_mod
+        errors += webmail_mod.cleanup_site(site, bool(delete_files))
+        errors += pma_mod.cleanup_site(site, bool(delete_files))
+    except Exception as e:  # noqa: BLE001
+        errors.append("приложения сайта: %s" % str(e)[:150])
     templates.remove_site_configs(site)
     f2b_mod.reload_if_enabled()
     nodejs.remove_unit(site)

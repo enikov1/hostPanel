@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from '../../api/client';
 import { toast, toastErr } from '../../lib/toast';
 import { confirmDlg } from '../../lib/confirm';
+import { copyText } from '../../lib/clipboard';
 import UiIcon from '../../components/UiIcon.vue';
 import UiRadio from '../../components/ui/UiRadio.vue';
 import BrandLogo from '../../components/BrandLogo.vue';
@@ -26,6 +27,7 @@ const dbPassword = ref('');
 const busy = ref(false);
 const dleFile = ref<File | null>(null);
 const distName = ref('');
+const omroAccessOpen = ref(false);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -259,6 +261,9 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); });
             <button v-if="id === 'omro' && installed['omro']" class="btn sm"
                     @click="openSiteUrl(domain, siteState.site ? sslActive(siteState.site) : false)">
               <UiIcon name="ext" :size="13" /> Открыть сайт</button>
+            <button v-if="id === 'omro' && installed['omro']" class="btn sm"
+                    @click="omroAccessOpen = true">
+              <UiIcon name="lock" :size="13" /> Доступы</button>
           </div>
         </div>
       </div>
@@ -334,6 +339,35 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); });
           <UiIcon name="down" :size="15" />
           {{ busy ? 'Запускаю…' : 'Установить' }}</button>
         <button class="btn" @click="closeInstall()">Отмена</button>
+      </template>
+    </AppModal>
+
+    <AppModal :open="omroAccessOpen" title="Доступы Omro" @close="omroAccessOpen = false">
+      <div class="field">
+        <label>Сайт</label>
+        <div class="row" style="gap:6px">
+          <input readonly :value="'https://' + domain + '/'">
+          <button class="btn sm" @click="copyText('https://' + domain + '/', $event.currentTarget as HTMLElement)">Копировать</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Админка</label>
+        <div class="row" style="gap:6px">
+          <input readonly :value="'https://' + domain + '/admin/'">
+          <button class="btn sm" @click="copyText('https://' + domain + '/admin/', $event.currentTarget as HTMLElement)">Копировать</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Токен админки</label>
+        <div class="row" style="gap:6px">
+          <input readonly class="mono" :value="installed.omro?.admin_token || ''">
+          <button class="btn sm" @click="copyText(installed.omro?.admin_token || '', $event.currentTarget as HTMLElement)">Копировать</button>
+        </div>
+      </div>
+      <div class="notice info">Токен также хранится в <span class="mono">.env</span>
+        сайта. Меняйте его только вместе с настройками движка.</div>
+      <template #footer>
+        <button class="btn" @click="omroAccessOpen = false">Закрыть</button>
       </template>
     </AppModal>
   </div>
