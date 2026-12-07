@@ -333,10 +333,9 @@ def install(site_domain, protect=True, password=""):
                 "protected": bool(protect), "user": "pma",
                 "password": pw, "version": PMA_VERSION,
                 "config_v": 3, "ts": utils.now_str()})
-            if live:
-                site = live
+            current = live or site
             if protect:
-                prot_err = _write_protection(site, pw)
+                prot_err = _write_protection(current, pw)
                 if prot_err:
                     _pma_state(site["domain"], remove=True)
                     CTX.store.notify(
@@ -347,7 +346,7 @@ def install(site_domain, protect=True, password=""):
                 # без basic-auth конфиг всё равно нужно перегенерировать:
                 # nginx должен получить location ^~ /pma/
                 from . import templates
-                cfg_ok, cerr = templates.write_site_configs(site)
+                cfg_ok, cerr = templates.write_site_configs(current)
                 if not cfg_ok:
                     _pma_state(site["domain"], remove=True)
                     _task_log("ОШИБКА: конфиг не применён: %s" % cerr)
