@@ -341,6 +341,106 @@ def _reload_services(restart_dovecot=False):
     return (not errs, "; ".join(errs))
 
 
+# --------------------------------------------------- автоконфиг клиентов --
+def _autoconfig_xml(domain):
+    """Thunderbird/Outlook-совместимый autoconfig для домена."""
+    return """<?xml version="1.0" encoding="UTF-8"?>
+<clientConfig version="1.1">
+  <emailProvider id="%(d)s">
+    <domain>%(d)s</domain>
+    <displayName>%(d)s</displayName>
+    <displayShortName>%(d)s</displayShortName>
+    <incomingServer type="imap">
+      <hostname>%(d)s</hostname>
+      <port>993</port>
+      <socketType>SSL</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%%EMAILADDRESS%%</username>
+    </incomingServer>
+    <incomingServer type="pop3">
+      <hostname>%(d)s</hostname>
+      <port>995</port>
+      <socketType>SSL</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%%EMAILADDRESS%%</username>
+    </incomingServer>
+    <outgoingServer type="smtp">
+      <hostname>%(d)s</hostname>
+      <port>587</port>
+      <socketType>STARTTLS</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%%EMAILADDRESS%%</username>
+    </outgoingServer>
+    <documentation url="https://%(d)s/">
+      <descr lang="ru">Настройки почты %(d)s</descr>
+    </documentation>
+  </emailProvider>
+</clientConfig>
+""" % {"d": domain}
+
+
+def _site_for_domain(domain):
+    return next((s for s in CTX.store.data.get("sites", [])
+                 if s.get("domain") == domain), None)
+
+
+def _docroot_for_site(site):
+    raw = str(site.get("docroot") or "")
+    base = raw if os.path.isabs(raw) else os.path.join(CTX.www_root, raw)
+    if site.get("engine_cld") or os.path.isfile(
+            os.path.join(base, "public", "index.php")):
+        base = os.path.join(base, "public")
+    real = os.path.realpath(base)
+    root = os.path.realpath(CTX.www_root)
+    if real == root or not real.startswith(root + os.sep):
+        return ""
+    return real
+
+
+def sync_autoconfig(domain):
+    """Кладёт XML в .well-known сайта этого домена (если сайт есть)."""
+    if CTX.demo or not utils.valid_domain(domain or ""):
+        return
+    site = _site_for_domain(domain)
+    if not site:
+        return
+    doc = _docroot_for_site(site)
+    if not doc:
+        return
+    path = os.path.join(doc, ".well-known", "autoconfig", "mail",
+                        "config-v1.1.xml")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(_autoconfig_xml(domain))
+        os.chmod(path, 0o644)
+        if not CTX.demo:
+            run(["chown", "-R", "www-data:www-data",
+                 os.path.join(doc, ".well-known")], as_root=True, timeout=30)
+    except OSError as e:
+        utils.log("autoconfig %s: %s" % (domain, e))
+
+
+def remove_autoconfig(domain):
+    site = _site_for_domain(domain)
+    if not site:
+        return
+    doc = _docroot_for_site(site)
+    if not doc:
+        return
+    path = os.path.join(doc, ".well-known", "autoconfig", "mail",
+                        "config-v1.1.xml")
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def sync_autoconfig_all():
+    for d in _state().get("domains", []):
+        sync_autoconfig(d.get("domain") or "")
+
+
 # ------------------------------------------------------------------ домены --
 def add_domain(domain):
     domain = (domain or "").strip().lower()
@@ -360,6 +460,7 @@ def add_domain(domain):
     _reload_services()
     data["domains"].append({"domain": domain, "created": utils.now_str()})
     CTX.store.save()
+    sync_autoconfig(domain)
     CTX.store.log_action("Добавлен почтовый домен %s" % domain)
     return True, "домен %s добавлен — не забудьте MX-запись у регистратора" \
                  % domain
@@ -383,6 +484,7 @@ def remove_domain(domain):
         _reload_services()
     data["domains"] = [d for d in data["domains"] if d["domain"] != domain]
     CTX.store.save()
+    remove_autoconfig(domain)
     CTX.store.log_action("Удалён почтовый домен %s" % domain)
     return True, "домен %s удалён" % domain
 

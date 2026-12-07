@@ -156,6 +156,11 @@ def main():
         _packages.recover_interrupted()
     except Exception as e:  # noqa: BLE001
         utils.log("recover interrupted tasks: %s" % e)
+    try:
+        from .core import mail as _mail
+        _mail.sync_autoconfig_all()
+    except Exception as e:  # noqa: BLE001
+        utils.log("autoconfig mail: %s" % e)
 
     # Автобан сайтов: если включён, перезаписываем конфиги fail2ban и
     # перезагружаем его (могли появиться новые логи сайтов).
