@@ -219,10 +219,12 @@ def _write_protection(site, password):
     """
     # фоновая задача могла держать устаревшую ссылку на site: для
     # генерации конфига берём актуальный объект из хранилища
+    fresh = site
     for s in CTX.store.data.get("sites", []):
         if s.get("id") == site.get("id"):
-            site = s
+            fresh = s
             break
+    site = fresh
     h = _htpasswd_hash(password)
     if not h:
         return "openssl и htpasswd недоступны — не удалось создать пароль"
