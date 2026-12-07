@@ -843,8 +843,11 @@ def _pma_entry():
         "files": files,
         "passwords": [{"key": r["domain"],
                        "label": "Пароль входа (basic-auth) — %s" % r["url"],
-                       "hint": "текущий: %s" % (r.get("password")
-                                                or "не задан")}
+                       # pma.status() намеренно не отдаёт пароль: показываем
+                       # только факт наличия, иначе UI врал «не задан»
+                       "hint": ("текущий: задан (скрыт)"
+                                if r.get("password_set")
+                                else "текущий: не задан")}
                       for r in installs],
         "note": "Установки phpMyAdmin управляются в разделе «Установка ПО» "
                 "(блок «Приложения сайтов»).",
