@@ -458,8 +458,13 @@ def _write_site_configs_impl(site, old_domain=None):
         webmail_app = (site.get("apps") or {}).get("webmail")
         if webmail_app and site.get("php") and site["webserver"] in (
                 "nginx", "apache", "nginx+apache"):
+            webmail_dir = os.path.join(docroot, "webmail")
+            # Roundcube требует web-root public_html, остальные файлы
+            # (config/program/vendor) лежат выше и наружу не отдаются.
+            if webmail_app.get("client") == "roundcube":
+                webmail_dir = os.path.join(webmail_dir, "public_html")
             extra = WEBMAIL_LOC.format(
-                webmail_dir=os.path.join(docroot, "webmail"),
+                webmail_dir=webmail_dir,
                 php=site["php"], pool_suffix=_pool_suffix(site)) + extra
         # --- сниппеты из «библиотеки» сайта ---
         snip = site.get("snippets") or {}
