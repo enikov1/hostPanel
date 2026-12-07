@@ -91,6 +91,14 @@ def backups_restore(handler, body):
     return err(msg, 404 if "не найден" in str(msg) else 500)
 
 
+@post("/api/backups/verify")
+def backups_verify(handler, body):
+    okc, msg = backup.verify(str(body.get("id") or ""))
+    if not okc:
+        return err(msg, 404 if "не найден" in msg else 409)
+    return done(msg)
+
+
 @post("/api/backups/delete")
 def backups_delete(handler, body):
     okc, msg = backup.delete(body.get("id"))

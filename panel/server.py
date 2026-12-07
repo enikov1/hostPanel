@@ -396,6 +396,11 @@ class Handler(BaseHTTPRequestHandler):
         if not meta or not os.path.exists(meta["file"]):
             return self.send_json({"ok": False, "error": "архив не найден"},
                                   404)
+        if meta.get("sha256"):
+            from .core import backup as backup_mod
+            okc, msg = backup_mod.verify(bid)
+            if not okc:
+                return self.send_json({"ok": False, "error": msg}, 409)
         self.send_file(meta["file"], os.path.basename(meta["file"]))
 
     def _files_download(self, qs):

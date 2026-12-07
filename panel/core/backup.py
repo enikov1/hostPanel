@@ -2,6 +2,7 @@
 """Резервное копирование: tar.gz с файлами сайтов, дампами MySQL/
 PostgreSQL, почтой и state."""
 import datetime as dt
+import hashlib
 import json
 import os
 import secrets
@@ -130,6 +131,17 @@ def history(sites=None, dbs=None, limit=20):
             continue
         out.append(b)
     return out[:limit]
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
@@ -283,7 +295,9 @@ def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
     if not parsed_dbs:
         db_keys = ["mysql:%s" % n for n in mysql_dbs] + \
             ["pg:%s" % n for n in pg_dbs]
+    digest = _sha256(path) if os.path.exists(path) else ""
     meta = {"id": bid, "file": path,
+            "sha256": digest,
             "size": os.path.getsize(path) if os.path.exists(path) else 0,
             "created": utils.now_str(),
             "sites": [s["domain"] for s in sites],
@@ -374,11 +388,24 @@ def _retention(meta=None, keep=None):
         store.notify("Удалена старая резервная копия от %s" % old["created"])
 
 
+def verify(bid):
+    meta = next((b for b in CTX.store.data.get("backups", [])
+                 if b["id"] == bid), None)
+    if not meta or not os.path.exists(meta.get("file") or ""):
+        return False, "архив не найден"
+    if not meta.get("sha256"):
+        return False, "у старой копии нет контрольной суммы"
+    return (True, "контрольная сумма совпала") if _sha256(meta["file"]) \
+        == meta["sha256"] else (False, "контрольная сумма не совпала")
+
+
 def restore(bid, target_domains=None):
     store = CTX.store
     meta = next((b for b in store.data["backups"] if b["id"] == bid), None)
     if not meta or not os.path.exists(meta["file"]):
         return False, "архив не найден"
+    if meta.get("sha256") and _sha256(meta["file"]) != meta["sha256"]:
+        return False, "контрольная сумма архива не совпала — восстановление отменено"
     tmp = tempfile.mkdtemp(prefix="hp-restore-")
     try:
         with tarfile.open(meta["file"], "r:gz") as tar:

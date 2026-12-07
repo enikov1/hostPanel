@@ -184,6 +184,19 @@ function delBackup(b: Backup): void {
     });
 }
 
+/* ---------- проверка целостности ---------- */
+const verifying = ref('');
+async function verifyBackup(b: Backup): Promise<void> {
+  if (verifying.value) return;
+  verifying.value = b.id;
+  try {
+    const r = await api('/api/backups/verify', {
+      method: 'POST', body: { id: b.id } });
+    toast(r.message);
+  } catch (e) { toastErr(e); }
+  finally { verifying.value = ''; }
+}
+
 /* ---------- скачивание ---------- */
 const downloading = ref('');
 async function dlBackup(b: Backup): Promise<void> {
@@ -255,6 +268,10 @@ async function dlBackup(b: Backup): Promise<void> {
                 </td>
                 <td>
                   <div class="actions-cell">
+                    <button class="btn sm" title="Проверить целостность"
+                            :disabled="!!verifying" @click="verifyBackup(b)">
+                      <span v-if="verifying === b.id" class="spinner" style="width:12px;height:12px"></span>
+                      <UiIcon v-else name="shield" :size="13" /></button>
                     <button class="btn sm" title="Скачать копию"
                             :disabled="!!downloading" @click="dlBackup(b)">
                       <UiIcon name="down" :size="13" /></button>
