@@ -207,6 +207,7 @@ def move(src, dest_dir):
         return False, "в папке уже есть объект с именем " + base
     try:
         shutil.move(src, dest)
+        _fix_owner(dest)
         return True, dest
     except OSError as e:
         return False, str(e)
@@ -269,6 +270,7 @@ def copy(src, dest_dir):
                               % (dest, len(skipped)))
         else:
             shutil.copy2(src, dest)
+        _fix_owner(dest)
         return True, dest
     except OSError as e:
         return False, str(e)
@@ -324,6 +326,7 @@ def extract(path):
                     t.extractall(dest, members=members, filter="data")
                 except TypeError:  # Python < 3.12 без параметра filter
                     t.extractall(dest, members=members)
+        _fix_owner(dest)
         return True, dest
     except (OSError, ValueError, tarfile.TarError,
             zipfile.BadZipFile) as e:
@@ -355,6 +358,7 @@ def zip_paths(paths, dest):
                                     fp, os.path.dirname(p)))
                     else:
                         z.write(p, os.path.basename(p))
+        _fix_owner(dest)
         return True, dest
     except (OSError, tarfile.TarError, zipfile.BadZipFile) as e:
         return False, str(e)

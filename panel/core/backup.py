@@ -549,6 +549,8 @@ def restore(bid, target_domains=None):
                 db_failed = True
                 errors.append("БД не восстановлена: %s"
                               % ((err or "код %s" % code)[:150])[:200])
+            else:
+                restored.append("MySQL")
         # PostgreSQL: manifest из дампа, по одной базе
         pg_dir = os.path.join(tmp, "databases-pg")
         if os.path.isdir(pg_dir) and not CTX.demo and have("psql"):

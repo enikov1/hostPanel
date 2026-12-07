@@ -4,6 +4,7 @@ import { reactive } from 'vue';
 /** Данные /api/me (заполняются в App.vue после подтверждения сессии). */
 export const me = reactive({
   ok: false, demo: false, version: '', www_root: '', home: '',
+  fm_roots: [] as string[],
   expert: false, login: '', must_change_password: false,
 });
 

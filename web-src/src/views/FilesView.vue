@@ -274,12 +274,31 @@ function icoClass(e: FileItem): string {
 
 const crumbs = computed(() => {
   const p = curPathC.value;
-  const parts = p === '/' ? [] : p.split('/').filter(Boolean);
-  let acc = '';
-  return parts.map((x) => {
+  const roots = (me.fm_roots && me.fm_roots.length
+    ? me.fm_roots
+    : [me.www_root, me.home]).filter(Boolean).map((r) => r.replace(/\/+$/, ''));
+  // начинаем крошки с разрешённого корня, а не с /var или /etc:
+  // клик по /var раньше уводил в «путь недоступен»
+  let root = '';
+  for (const r of roots) {
+    if ((p === r || p.startsWith(r + '/')) && r.length > root.length) root = r;
+  }
+  if (!root) {
+    const parts = p === '/' ? [] : p.split('/').filter(Boolean);
+    let acc = '';
+    return parts.map((x) => {
+      acc += '/' + x;
+      return { name: x, path: acc };
+    });
+  }
+  const out = [{ name: root.split('/').filter(Boolean).pop() || root,
+                 path: root }];
+  let acc = root;
+  for (const x of p.slice(root.length).split('/').filter(Boolean)) {
     acc += '/' + x;
-    return { name: x, path: acc };
-  });
+    out.push({ name: x, path: acc });
+  }
+  return out;
 });
 
 /* ================= загрузка и навигация ================= */
@@ -1176,7 +1195,7 @@ function showCtx(ev: MouseEvent, item: FileItem | null): void {
       act: () => clipCut() });
     items.push({ label: multi ? 'Копировать (' + n + ')' : 'Копировать',
       act: () => clipCopy() });
-    if (!multi && item.type !== 'dir') {
+    if (!multi) {
       items.push({ label: 'Переименовать', icon: 'edit',
         act: () => renameOpen(full(item), item.name) });
     }

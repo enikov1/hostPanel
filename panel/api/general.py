@@ -171,6 +171,7 @@ def me(handler, qs):
     return ok(login=CTX.store.creds["login"],
               version=config.VERSION, demo=CTX.demo,
               home=CTX.home, www_root=CTX.www_root,
+              fm_roots=config.fm_roots(CTX.home),
               expert=bool(CTX.store.data["settings"].get("expert_mode")),
               must_change_password=bool(
                   CTX.store.creds.get("must_change_password")))
