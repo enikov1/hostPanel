@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import time
+from pathlib import Path
 
 from ..context import CTX, run, have
 from .. import utils
@@ -407,16 +408,21 @@ def sync_autoconfig(domain):
     doc = _docroot_for_site(site)
     if not doc:
         return
-    path = os.path.join(doc, ".well-known", "autoconfig", "mail",
-                        "config-v1.1.xml")
+    base = Path(doc).resolve()
+    parent = (base / ".well-known" / "autoconfig" / "mail").resolve()
+    target = parent / "config-v1.1.xml"
+    # .well-known может оказаться симлинком: пишем только внутри сайта
+    if not parent.is_relative_to(base) or not target.is_relative_to(base):
+        utils.log("autoconfig %s: путь вне сайта" % domain)
+        return
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
             f.write(_autoconfig_xml(domain))
-        os.chmod(path, 0o644)
+        os.chmod(target, 0o644)
         if not CTX.demo:
-            run(["chown", "-R", "www-data:www-data",
-                 os.path.join(doc, ".well-known")], as_root=True, timeout=30)
+            run(["chown", "-R", "www-data:www-data", str(parent)],
+                as_root=True, timeout=30)
     except OSError as e:
         utils.log("autoconfig %s: %s" % (domain, e))
 
@@ -428,10 +434,13 @@ def remove_autoconfig(domain):
     doc = _docroot_for_site(site)
     if not doc:
         return
-    path = os.path.join(doc, ".well-known", "autoconfig", "mail",
-                        "config-v1.1.xml")
+    base = Path(doc).resolve()
+    target = (base / ".well-known" / "autoconfig" / "mail" /
+              "config-v1.1.xml").resolve()
+    if not target.is_relative_to(base):
+        return
     try:
-        os.remove(path)
+        target.unlink()
     except OSError:
         pass
 
