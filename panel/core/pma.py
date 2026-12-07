@@ -308,18 +308,14 @@ def install(site_domain, protect=True, password=""):
             # apps.pma должен существовать ДО генерации конфига nginx:
             # иначе location /pma/ (и basic-auth) не попадёт в vhost,
             # а phpMyAdmin останется открыт через общий PHP-локейшн.
-            with STATE_LOCK:
-                _apps(site)["pma"] = {
-                    "protected": bool(protect), "user": "pma",
-                    "password": pw, "version": PMA_VERSION,
-                    "config_v": 3, "ts": utils.now_str()}
-                CTX.store.save()
+            _pma_state(site["domain"], {
+                "protected": bool(protect), "user": "pma",
+                "password": pw, "version": PMA_VERSION,
+                "config_v": 3, "ts": utils.now_str()})
             if protect:
                 prot_err = _write_protection(site, pw)
                 if prot_err:
-                    with STATE_LOCK:
-                        (site.get("apps") or {}).pop("pma", None)
-                        CTX.store.save()
+                    _pma_state(site["domain"], remove=True)
                     CTX.store.notify(
                         "phpMyAdmin не установлен: %s" % prot_err, "error")
                     _task_log("ОШИБКА: %s" % prot_err)
@@ -330,20 +326,16 @@ def install(site_domain, protect=True, password=""):
                 from . import templates
                 cfg_ok, cerr = templates.write_site_configs(site)
                 if not cfg_ok:
-                    with STATE_LOCK:
-                        (site.get("apps") or {}).pop("pma", None)
-                        CTX.store.save()
+                    _pma_state(site["domain"], remove=True)
                     _task_log("ОШИБКА: конфиг не применён: %s" % cerr)
                     CTX.store.notify(
                         "phpMyAdmin не установлен: конфиг не применён: %s"
                         % cerr, "error")
                     return
-            with STATE_LOCK:
-                _apps(site)["pma"] = {
-                    "protected": bool(protect), "user": "pma",
-                    "password": pw, "version": PMA_VERSION,
-                    "config_v": 4, "ts": utils.now_str()}
-                CTX.store.save()
+            _pma_state(site["domain"], {
+                "protected": bool(protect), "user": "pma",
+                "password": pw, "version": PMA_VERSION,
+                "config_v": 4, "ts": utils.now_str()})
             ssl = (site.get("ssl") or {}).get("kind", "none")
             url = "%s://%s/pma/" % ("https" if ssl != "none" else "http",
                                     site["domain"])
@@ -370,6 +362,29 @@ def _apps(site):
         apps = {}
         site["apps"] = apps
     return apps
+
+
+def _pma_state(domain, info=None, remove=False):
+    """Пишет apps.pma в актуальный объект сайта из хранилища.
+
+    Фоновая задача держит ссылку на site, но за время установки
+    хранилище могло пересобрать список сайтов (merge/health), и запись
+    в старую ссылку терялась. Ищем сайт по домену заново под STATE_LOCK.
+    """
+    with STATE_LOCK:
+        for site in CTX.store.data.get("sites", []):
+            if site.get("domain") != domain:
+                continue
+            apps = _apps(site)
+            if remove:
+                apps.pop("pma", None)
+                if not apps:
+                    site.pop("apps", None)
+            else:
+                apps["pma"] = info
+            CTX.store.save()
+            return True
+    return False
 
 
 def _ensure_php_modules(site):
@@ -409,12 +424,7 @@ def remove(site_domain):
             os.remove(_htpasswd_path(site))
         except OSError:
             pass
-        with STATE_LOCK:
-            if (site.get("apps") or {}).get("pma"):
-                del site["apps"]["pma"]
-                if not site["apps"]:
-                    del site["apps"]
-                CTX.store.save()
+        _pma_state(site["domain"], remove=True)
         from . import templates
         templates.write_site_configs(site)
         _task_log("phpMyAdmin удалён из %s" % site_domain)

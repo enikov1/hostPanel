@@ -13,10 +13,13 @@ templates.write_site_configs — флаг site["engine_cld"]).
 """
 import ipaddress
 import os
+import platform
+import re
 import secrets
 import shutil
 import socket
 import subprocess
+import tarfile
 import tempfile
 import threading
 import urllib.request
@@ -45,13 +48,13 @@ def task_for_site(site_id):
                 TASK["log"][-120:], TASK["error"], TASK["done"])
 
 
-def _safe_url_open(url):
+def _safe_url_open(url, host=CLD_INSTALL_HOST):
     """Открывает только https и только проверенный хост; IP-адрес хоста
     резолвится и проверяется (никаких private/loopback — защита от
     SSRF и DNS rebinding); редиректы запрещены."""
     from urllib.parse import urlsplit
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname != CLD_INSTALL_HOST:
+    if parts.scheme != "https" or parts.hostname != host:
         raise RuntimeError("недопустимый источник установщика")
     infos = socket.getaddrinfo(parts.hostname, 443, proto=socket.IPPROTO_TCP)
     for info in infos:
@@ -78,6 +81,20 @@ def _download_installer(tmp):
         raise RuntimeError("install.sh слишком большой")
     if len(data) < 50 or not data.lstrip().startswith(b"#!"):
         raise RuntimeError("install.sh не похож на скрипт")
+    # Панель работает с ProtectHome=yes: /root только для чтения.
+    # Установщик пишет туда credentials и падает на шаге 8. Кладём файл
+    # в $HOME установщика (временная папка); сами доступы панель хранит
+    # в state и показывает в карточке движка.
+    patched = data.replace(
+        b'CREDENTIALS_FILE="/root/omro-${SITE_ID}-credentials.txt"',
+        b'CREDENTIALS_FILE="${HOME}/omro-${SITE_ID}-credentials.txt"')
+    patched = patched.replace(
+        b'CREDENTIALS_FILE="/root/lordserialov-credentials.txt"',
+        b'CREDENTIALS_FILE="${HOME}/lordserialov-credentials.txt"')
+    if patched == data:
+        _log("ВНИМАНИЕ: не найден путь credentials в install.sh — "
+             "возможен сбой на ProtectHome")
+    data = patched
     path = os.path.realpath(os.path.join(tmp, "install.sh"))
     if not path.startswith(os.path.realpath(tmp) + os.sep):
         raise RuntimeError("некорректный путь установщика")
@@ -89,6 +106,118 @@ def _download_installer(tmp):
     _log("install.sh скачан (%d КБ, sha256 %s…)" % (len(data) // 1024, sha))
     utils.log("cld: install.sh SHA256 %s" % sha)
     return path
+
+
+NODE_VERSION = "22.12.0"
+NODE_HOST = "nodejs.org"
+NODE_MAX_BYTES = 80 * 1024 * 1024
+
+
+def _node_ok(path):
+    """Node.js >= 22.12 (Vite 8 в админке Omro требует новый Node)."""
+    if not path:
+        return False
+    try:
+        code, out, _ = run([path, "-v"], timeout=5)
+    except Exception:  # noqa: BLE001
+        return False
+    if code != 0:
+        return False
+    m = re.match(r"v(\d+)\.(\d+)", (out or "").strip())
+    if not m:
+        return False
+    major, minor = int(m.group(1)), int(m.group(2))
+    return major > 22 or (major == 22 and minor >= 12)
+
+
+def _extract_node(archive, dest):
+    """Распаковка Node.js без выхода за временную папку."""
+    with tarfile.open(archive, "r:xz") as tf:
+        members = []
+        for m in tf.getmembers():
+            name = os.path.normpath(m.name)
+            if name.startswith("..") or os.path.isabs(name):
+                continue
+            members.append(m)
+        try:
+            tf.extractall(dest, members=members, filter="data")
+        except TypeError:
+            tf.extractall(dest, members=members)
+
+
+def _ensure_node():
+    """Возвращает каталог bin с Node.js 22.12+ (скачивает при необходимости).
+
+    Ubuntu 24.04 приносит Node 18, а install.sh Omro собирает admin-ui
+    через Vite 8: на Node 18 сборка падает с CustomEvent is not defined.
+    """
+    node = shutil.which("node")
+    if _node_ok(node):
+        return os.path.dirname(node)
+    if CTX.demo or not CTX.home:
+        return ""
+    tools = os.path.join(CTX.home, "tools")
+    if not os.path.isabs(tools):
+        return ""
+    cache = os.path.join(tools, "node22")
+    if _node_ok(os.path.join(cache, "bin", "node")):
+        return os.path.join(cache, "bin")
+    arch = platform.machine().lower()
+    arch = {"x86_64": "x64", "amd64": "x64",
+            "aarch64": "arm64", "arm64": "arm64"}.get(arch, "")
+    if not arch:
+        _log("ОШИБКА: неизвестная архитектура для Node.js: %s"
+             % platform.machine())
+        return ""
+    _log("Готовлю Node.js %s для сборки админки (встроенный Node 18 "
+         "не подходит)…" % NODE_VERSION)
+    url = ("https://nodejs.org/dist/v%s/node-v%s-linux-%s.tar.xz"
+           % (NODE_VERSION, NODE_VERSION, arch))
+    tmp = tempfile.mkdtemp(prefix="node22-")
+    try:
+        archive = os.path.join(tmp, "node.tar.xz")
+        with _safe_url_open(url, NODE_HOST) as r:
+            if r.status != 200:
+                _log("ОШИБКА: Node.js не скачался (код %s)" % r.status)
+                return ""
+            total = 0
+            with open(archive, "wb") as f:
+                while True:
+                    chunk = r.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > NODE_MAX_BYTES:
+                        _log("ОШИБКА: архив Node.js слишком большой")
+                        return ""
+                    f.write(chunk)
+        extract = os.path.join(tmp, "unpack")
+        os.makedirs(extract, exist_ok=True)
+        _extract_node(archive, extract)
+        tops = os.listdir(extract)
+        if len(tops) != 1:
+            _log("ОШИБКА: неожиданная структура архива Node.js")
+            return ""
+        top = os.path.realpath(os.path.join(extract, tops[0]))
+        if not top.startswith(os.path.realpath(extract) + os.sep) or \
+                not os.path.isdir(top):
+            _log("ОШИБКА: некорректный путь в архиве Node.js")
+            return ""
+        os.makedirs(tools, exist_ok=True)
+        if os.path.exists(cache):
+            shutil.rmtree(cache, ignore_errors=True)
+        shutil.move(top, cache)
+        bin_dir = os.path.join(cache, "bin")
+        if not _node_ok(os.path.join(bin_dir, "node")):
+            _log("ОШИБКА: Node.js %s не запустился" % NODE_VERSION)
+            return ""
+        _log("Node.js %s готов" % NODE_VERSION)
+        return bin_dir
+    except Exception as e:  # noqa: BLE001
+        _log("ОШИБКА подготовки Node.js: %s" % e)
+        return ""
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _log_stream(proc):
@@ -124,6 +253,13 @@ def _worker(site, db_name, db_user, db_password, admin_token):
         docroot = site_docroot_abs(site)
         domain = site["domain"]
 
+        # Проверяем Node ДО очистки docroot: иначе сайт останется пустым
+        # после неудачной сборки админки.
+        node_bin = _ensure_node()
+        if not node_bin:
+            raise RuntimeError("не удалось подготовить Node.js 22.12+ — "
+                               "без него не собирается админка Omro")
+
         _log("Скачиваю установщик движка…")
         script = _download_installer(tmp)
 
@@ -153,6 +289,7 @@ def _worker(site, db_name, db_user, db_password, admin_token):
             os.makedirs(os.path.join(inst_home, sub), exist_ok=True)
         env.update({
             "HOME": inst_home,
+            "PATH": node_bin + os.pathsep + env.get("PATH", ""),
             "XDG_CONFIG_HOME": os.path.join(inst_home, ".config"),
             "XDG_CACHE_HOME": os.path.join(inst_home, ".cache"),
             "COMPOSER_HOME": os.path.join(inst_home, ".composer"),

@@ -353,7 +353,7 @@ function aliasDel(row: any): void {
     });
 }
 
-onMounted(load);
+onMounted(() => { load(); queueLoad(); });
 onBeforeUnmount(() => { unmounted = true; });
 </script>
 
@@ -541,7 +541,7 @@ onBeforeUnmount(() => { unmounted = true; });
             <div v-else class="empty">Очередь пуста — все письма доставлены.</div>
           </template>
           <div v-else class="muted" style="font-size:12px;padding:8px 6px">
-            {{ queue.raw || 'Postfix не установлен.' }}
+            {{ queue.raw || 'Нажмите «Проверить», чтобы загрузить очередь.' }}
           </div>
         </div>
       </template>
