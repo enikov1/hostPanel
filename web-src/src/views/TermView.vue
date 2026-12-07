@@ -81,7 +81,7 @@ onMounted(() => { cmdEl.value?.focus(); });
       </div>
     </div>
     <div ref="outEl" class="logbox"
-         style="height:440px;overflow:auto;white-space:pre-wrap;background:var(--hover)">{{ out }}</div>
+         style="height:440px;overflow:auto;white-space:pre-wrap">{{ out }}</div>
     <div class="row" style="margin-top:10px">
       <input ref="cmdEl" v-model="cmd" type="text" class="mono" autocomplete="off"
              placeholder="команда, например: df -h" style="flex:1"
