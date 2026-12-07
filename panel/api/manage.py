@@ -91,6 +91,26 @@ def backups_restore(handler, body):
     return err(msg, 404 if "не найден" in str(msg) else 500)
 
 
+@get("/api/backups/encryption")
+def backups_encryption_get(handler, qs):
+    return ok(enabled=backup.encryption_enabled(),
+              key_exists=os.path.isfile(backup.key_path()))
+
+
+@post("/api/backups/encryption")
+def backups_encryption_save(handler, body):
+    enabled = bool(body.get("enabled"))
+    if enabled:
+        try:
+            backup.ensure_key()
+        except OSError as e:
+            return err("не удалось создать ключ: %s" % e)
+    CTX.store.data.setdefault("settings", {})["backup_encrypt"] = enabled
+    CTX.store.save()
+    return done("шифрование резервных копий %s"
+                % ("включено" if enabled else "выключено"))
+
+
 @post("/api/backups/verify")
 def backups_verify(handler, body):
     okc, msg = backup.verify(str(body.get("id") or ""))

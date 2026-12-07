@@ -265,6 +265,13 @@ class Handler(BaseHTTPRequestHandler):
                  "error": "сначала смените временный пароль"}, 403)
         if route == "/api/backup/download":
             return self._backup_download(qs)
+        if route == "/api/backup/key":
+            from .core import backup as _backup
+            if not os.path.isfile(_backup.key_path()):
+                return self.send_json({"ok": False, "error": "ключ не найден"},
+                                      404)
+            return self.send_file(_backup.key_path(),
+                                  "hostpanel-backup.key")
         if route == "/api/files/download":
             return self._files_download(qs)
         if route == "/api/db/export":
@@ -401,7 +408,28 @@ class Handler(BaseHTTPRequestHandler):
             okc, msg = backup_mod.verify(bid)
             if not okc:
                 return self.send_json({"ok": False, "error": msg}, 409)
-        self.send_file(meta["file"], os.path.basename(meta["file"]))
+        path = meta["file"]
+        tmp = None
+        try:
+            if meta.get("encrypted"):
+                import tempfile
+                from .core import backup as backup_mod
+                fd, tmp = tempfile.mkstemp(prefix="hp-dl-", suffix=".tar.gz")
+                os.close(fd)
+                okc, msg = backup_mod._decrypt_file(path, tmp)
+                if not okc:
+                    return self.send_json({"ok": False, "error": msg}, 409)
+                path = tmp
+            name = os.path.basename(meta["file"])
+            if name.endswith(".enc"):
+                name = name[:-4]
+            self.send_file(path, name)
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     def _files_download(self, qs):
         from .context import fm_allowed

@@ -20,6 +20,7 @@ TASK = {"running": False, "kind": "", "scope": "", "progress": 0,
         "phase": "", "log": [], "started": "", "error": "", "done": False,
         "backup": None}
 TASK_LOCK = threading.RLock()
+BACKUP_KEY = "backup.key"  # файл в home панели, 0600
 
 
 def task_status():
@@ -131,6 +132,63 @@ def history(sites=None, dbs=None, limit=20):
             continue
         out.append(b)
     return out[:limit]
+
+
+def encryption_enabled():
+    return bool((CTX.store.data.get("settings") or {}).get(
+        "backup_encrypt"))
+
+
+def key_path():
+    return os.path.join(CTX.store.home, BACKUP_KEY)
+
+
+def ensure_key():
+    path = key_path()
+    if os.path.isfile(path):
+        return path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="ascii") as f:
+        f.write(secrets.token_hex(32) + "\n")
+    os.chmod(path, 0o600)
+    return path
+
+
+def _encrypt_file(path):
+    """AES-256-CBC + PBKDF2, ключ в отдельном файле 0600."""
+    key = ensure_key()
+    out = path + ".enc"
+    code, _o, err = run(
+        ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000",
+         "-salt", "-in", path, "-out", out, "-pass", "file:" + key],
+        timeout=3600)
+    if code != 0:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        raise RuntimeError("шифрование архива: %s"
+                           % ((err or "openssl")[:200]))
+    os.chmod(out, 0o600)
+    os.remove(path)
+    return out
+
+
+def _decrypt_file(path, dest):
+    key = key_path()
+    if not os.path.isfile(key):
+        return False, "ключ шифрования не найден"
+    code, _o, err = run(
+        ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter",
+         "200000", "-in", path, "-out", dest, "-pass", "file:" + key],
+        timeout=3600)
+    if code != 0:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        return False, "расшифровка архива: %s" % ((err or "openssl")[:200])
+    return True, ""
 
 
 def _sha256(path):
@@ -291,13 +349,25 @@ def create(site_ids=None, with_db=True, include_mail=False, db_names=None,
         os.chmod(path, 0o600)  # в архиве state.json с паролями и дампы БД
     except OSError:
         pass
+    encrypted = False
+    if encryption_enabled():
+        report("encrypt", 78, "шифрование архива…")
+        try:
+            path = _encrypt_file(path)
+            encrypted = True
+        except Exception:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            raise
     db_keys = ["%s:%s" % (e, n) for e, n in parsed_dbs]
     if not parsed_dbs:
         db_keys = ["mysql:%s" % n for n in mysql_dbs] + \
             ["pg:%s" % n for n in pg_dbs]
     digest = _sha256(path) if os.path.exists(path) else ""
     meta = {"id": bid, "file": path,
-            "sha256": digest,
+            "sha256": digest, "encrypted": encrypted,
             "size": os.path.getsize(path) if os.path.exists(path) else 0,
             "created": utils.now_str(),
             "sites": [s["domain"] for s in sites],
@@ -407,8 +477,15 @@ def restore(bid, target_domains=None):
     if meta.get("sha256") and _sha256(meta["file"]) != meta["sha256"]:
         return False, "контрольная сумма архива не совпала — восстановление отменено"
     tmp = tempfile.mkdtemp(prefix="hp-restore-")
+    tar_path = meta["file"]
+    if meta.get("encrypted"):
+        tar_path = os.path.join(tmp, "backup.tar.gz")
+        okc, err = _decrypt_file(meta["file"], tar_path)
+        if not okc:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return False, err
     try:
-        with tarfile.open(meta["file"], "r:gz") as tar:
+        with tarfile.open(tar_path, "r:gz") as tar:
             # защита от zip-slip: только обычные файлы/каталоги (без
             # симлинков и устройств), filter="data" — дополнительный слой
             members = [m for m in tar.getmembers()

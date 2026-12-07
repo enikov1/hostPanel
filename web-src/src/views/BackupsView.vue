@@ -12,13 +12,45 @@ import AppModal from '../components/AppModal.vue';
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
 
-interface Backup { id: string; created: string; size: number; sites?: string[]; dbs?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean; remote?: string; remote_target?: string }
+interface Backup { id: string; created: string; size: number; sites?: string[]; dbs?: string[]; with_db?: boolean; with_pg?: boolean; with_mail?: boolean; remote?: string; remote_target?: string; encrypted?: boolean; sha256?: string }
 
 const loading = ref(true);
 const loadError = ref('');
 const backups = ref<Backup[]>([]);
 const route = useRoute();
 const router = useRouter();
+
+/* ---------- шифрование ---------- */
+const encDlg = ref(false);
+const encEnabled = ref(false);
+const encKeyExists = ref(false);
+const encBusy = ref(false);
+
+async function loadEnc(): Promise<void> {
+  try {
+    const d = await api('/api/backups/encryption');
+    encEnabled.value = !!d.enabled;
+    encKeyExists.value = !!d.key_exists;
+  } catch (e) { /* тихо */ }
+}
+
+async function saveEnc(): Promise<void> {
+  if (encBusy.value) return;
+  encBusy.value = true;
+  try {
+    const r = await api('/api/backups/encryption', { method: 'POST',
+      body: { enabled: encEnabled.value } });
+    toast(r.message);
+    await loadEnc();
+  } catch (e) { toastErr(e); }
+  encBusy.value = false;
+}
+
+async function dlKey(): Promise<void> {
+  try {
+    await downloadFile('/api/backup/key', 'hostpanel-backup.key');
+  } catch (e) { toastErr(e); }
+}
 
 /* ---------- удалённое хранилище ---------- */
 const remoteDlg = ref(false);
@@ -111,6 +143,7 @@ async function load(): Promise<void> {
 onMounted(() => {
   void load();
   void loadRemote();
+  void loadEnc();
   window.addEventListener('hp-backup-done', load);
   // ссылка с «Обзора»: /backups?create=1 должна сразу открыть диалог
   if (route.query.create === '1') {
@@ -226,6 +259,8 @@ async function dlBackup(b: Backup): Promise<void> {
           <UiIcon name="plus" :size="15" />Создать резервную копию</button>
         <button class="btn" @click="remoteOpen()">
           <UiIcon name="up" :size="15" />Хранилище</button>
+        <button class="btn" @click="encDlg = true">
+          <UiIcon name="lock" :size="15" />Шифрование</button>
         <span v-if="remote.enabled && (remote.host || remote.s3_bucket)" class="pill ok">
           <span class="dot"></span>удалённо: {{ remote.s3_bucket || remote.host }}</span>
         <span v-else class="pill gray"><span class="dot"></span>только локально</span>
@@ -257,7 +292,9 @@ async function dlBackup(b: Backup): Promise<void> {
                   </template>
                   <template v-if="b.with_mail"> + почта</template>
                 </td>
-                <td>{{ fmtSize(b.size) }}</td>
+                <td>{{ fmtSize(b.size) }}
+                  <span v-if="b.encrypted" class="pill ok" style="margin-left:4px"
+                        title="Архив зашифрован AES-256">AES</span></td>
                 <td>
                   <span v-if="b.remote === 'ok'" class="pill ok"
                         :title="'Загружено в ' + (b.remote_target || 'удалённое хранилище')">
@@ -405,6 +442,29 @@ async function dlBackup(b: Backup): Promise<void> {
                 @click="remoteTest()">
           {{ remoteTestBusy ? 'Проверяю…' : 'Проверить соединение' }}</button>
         <button class="btn" @click="remoteDlg = false">Закрыть</button>
+      </template>
+    </AppModal>
+
+    <AppModal :open="encDlg" title="Шифрование резервных копий"
+              @close="encDlg = false">
+      <UiCheckbox v-model="encEnabled">
+        Шифровать новые резервные копии (AES-256)
+      </UiCheckbox>
+      <div class="notice warn" style="margin-top:10px">
+        Ключ хранится в <span class="mono">backup.key</span> на этом сервере.
+        <b>Скачайте и сохраните его отдельно</b>: без ключа зашифрованные
+        копии нельзя восстановить. Старые незашифрованные копии остаются
+        доступными.
+      </div>
+      <div v-if="encKeyExists" class="row" style="margin-top:10px">
+        <button class="btn" @click="dlKey">
+          <UiIcon name="down" :size="14" /> Скачать ключ</button>
+        <span class="faint" style="font-size:12px">Передавайте ключ только по защищённому каналу.</span>
+      </div>
+      <template #footer>
+        <button class="btn primary" :disabled="encBusy" @click="saveEnc()">
+          <UiIcon name="check" :size="15" /> {{ encBusy ? 'Сохраняю…' : 'Сохранить' }}</button>
+        <button class="btn" @click="encDlg = false">Закрыть</button>
       </template>
     </AppModal>
   </div>
